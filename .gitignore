@@ -1,0 +1,13 @@
+.venv/
+backup/
+out/
+staged/
+work/
+**/__pycache__/
+*.pyc
+*.obj
+*.exe
+*.zip
+*.flatdata
+*.dds
+*.png
