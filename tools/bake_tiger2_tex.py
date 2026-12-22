@@ -640,32 +640,30 @@ def _paint_bottom_right_zones(atlas_rgb: np.ndarray, wheel_c1: np.ndarray, wheel
     rng = np.random.default_rng(seed)
 
     # --- Zone 2: Tracks (x=2048..2730, y=1536..2048 -> 682 x 512) ---
+    # Natural weathered cast manganese-steel (no artificial horizontal stripes across 3D track pads!)
     tw, th = 682, 512
-    ty = np.linspace(0, 1, th, dtype=np.float32)[:, None]
-    tx = np.linspace(0, 1, tw, dtype=np.float32)[None, :]
     n_tr = np.array(Image.fromarray((rng.random((16, 22)) * 255).astype(np.uint8)).resize((tw, th), Image.BICUBIC), dtype=np.float32) / 255.0
-    n_tr2 = np.array(Image.fromarray((rng.random((18, 24)) * 255).astype(np.uint8)).resize((tw, th), Image.BICUBIC), dtype=np.float32) / 255.0
-    n_tr2 = 0.65 * n_tr2 + 0.35 * (np.array(Image.fromarray((rng.random((36, 48)) * 255).astype(np.uint8)).resize((tw, th), Image.BICUBIC), dtype=np.float32) / 255.0)
-    grouser = (np.sin(ty * math.pi * 16.0) > 0.35).astype(np.float32)
-    c_iron = np.array([62.0, 58.0, 54.0], dtype=np.float32)
-    c_bright = np.array([104.0, 99.0, 94.0], dtype=np.float32)  # worn contact cleat tips
-    c_rust = np.array([86.0, 58.0, 42.0], dtype=np.float32)
-    tr = c_iron * (1.0 - n_tr[..., None] * 0.55) + c_rust * (n_tr[..., None] * 0.55)
-    tr = tr * (1.0 - grouser[..., None] * 0.35) + c_bright * (grouser[..., None] * 0.35)
+    n_tr2 = np.array(Image.fromarray((rng.random((24, 32)) * 255).astype(np.uint8)).resize((tw, th), Image.BICUBIC), dtype=np.float32) / 255.0
+    n_tr2 = 0.65 * n_tr2 + 0.35 * (np.array(Image.fromarray((rng.random((48, 64)) * 255).astype(np.uint8)).resize((tw, th), Image.BICUBIC), dtype=np.float32) / 255.0)
+    c_iron = np.array([56.0, 52.0, 49.0], dtype=np.float32)
+    c_worn = np.array([86.0, 82.0, 78.0], dtype=np.float32)
+    c_rust = np.array([82.0, 54.0, 38.0], dtype=np.float32)
+    tr = c_iron * (1.0 - n_tr[..., None] * 0.45) + c_rust * (n_tr[..., None] * 0.45)
+    tr = tr * (1.0 - n_tr2[..., None] * 0.25) + c_worn * (n_tr2[..., None] * 0.25)
     if season_tag == 'wint':
-        snow_m = np.clip((1.0 - grouser) * (n_tr2 * 0.95), 0.0, 0.78)[..., None]
+        snow_m = np.clip((n_tr2 - 0.32) * 1.45, 0.0, 0.70)[..., None]
         tr = tr * (1.0 - snow_m) + COL_SNOW * snow_m
     elif season_tag == 'aut':
-        mud_m = np.clip((1.0 - grouser * 0.6) * (0.35 + 0.65 * n_tr2), 0.0, 0.82)[..., None]
+        mud_m = np.clip(0.30 + 0.55 * n_tr2, 0.0, 0.78)[..., None]
         tr = tr * (1.0 - mud_m) + COL_MUD_WET * mud_m
     elif season_tag == 'des':
-        dust_m = np.clip((1.0 - grouser * 0.5) * (0.25 + 0.55 * n_tr2), 0.0, 0.65)[..., None]
+        dust_m = np.clip(0.22 + 0.48 * n_tr2, 0.0, 0.60)[..., None]
         tr = tr * (1.0 - dust_m) + COL_DUST_SUM * dust_m
     else:
-        dirt_m = np.clip((1.0 - grouser * 0.7) * (n_tr2 * 0.45), 0.0, 0.45)[..., None]
-        tr = tr * (1.0 - dirt_m) + np.array([78.0, 68.0, 54.0], dtype=np.float32) * dirt_m
+        dirt_m = np.clip(n_tr2 * 0.42, 0.0, 0.42)[..., None]
+        tr = tr * (1.0 - dirt_m) + np.array([76.0, 66.0, 52.0], dtype=np.float32) * dirt_m
     tr += rng.normal(0.0, 4.0, (th, tw, 1)).astype(np.float32)
-    atlas_rgb[1536:2048, 2048:2730] = np.clip(tr, 18, 225).astype(np.uint8)
+    atlas_rgb[1536:2048, 2048:2730] = np.clip(tr, 18, 220).astype(np.uint8)
 
     # --- Zone 3a: Interior Swatches (x=2730..2858, y=1536..2048 -> 128 x 512) ---
     #   Top    (y=1536..1792, U=[0.672..0.692], V=[0.760..0.865]): pitch-black matte tank interior (open hatch wells)
@@ -741,8 +739,11 @@ def _paint_bottom_right_zones(atlas_rgb: np.ndarray, wheel_c1: np.ndarray, wheel
 
 def _build_norsp_maps(bake: dict, tex_src_dir: str) -> tuple:
     """Build calibrated 4096x2048 GRAVITECH3 DXT5 normal/specular/roughness maps:
-      - bump_pz6b_norsp       (base rolled armor + cast steel + metallic rims + bevelled grilles & tracks)
+      - bump_pz6b_norsp       (clean 3D RHA rolled steel + cast mantlet/cupola/bow-MG + metallic rims & bevelled grilles)
       - bump_pz6b_norsp_wint  (winter matte chalky whitewash roughness/specular)
+    NOTE: Source Norma.png / Rough.png in tank-tiger-2/textures were exported from UDIM Tile 1 (tracks & road wheels),
+    NOT Tile 0 (hull) — using them on the hull stamped wheel circles & track ridges across the glacis and hull sides!
+    Instead we synthesize clean, 100% seamless 3D RHA steel micro-pitting across BOTH Tile 0 (hull) and Tile 3 (turret).
     Calibrated to vanilla bump_pz6h1_norsp stats: R=Nx (~128), G=Ny (~128), B=spec (~22-110), A=rough/AO (~175-235).
     """
     H, W = ATLAS_H, ATLAS_W
@@ -751,43 +752,28 @@ def _build_norsp_maps(bake: dict, tex_src_dir: str) -> tuple:
     ao = bake['ao'].astype(np.float32)
     mat = bake['mat']
 
-    # Load Tile 0 original Norma.png & Rough.png (preserving weld seams & hull panel relief!)
-    files = os.listdir(tex_src_dir)
-    def find_tex(suffix):
-        for fn in files:
-            if suffix.lower() in fn.lower() and fn.lower().endswith('.png'):
-                return os.path.join(tex_src_dir, fn)
-        raise FileNotFoundError(suffix)
-
-    norm_t0  = np.array(Image.open(find_tex('Norma')).convert('RGB'), dtype=np.float32)
-    rough_t0 = np.array(Image.open(find_tex('Rough')).convert('L'),   dtype=np.float32) / 255.0
-
     nx = np.full((H, W), 128.0, dtype=np.float32)
     ny = np.full((H, W), 128.0, dtype=np.float32)
-    spec = np.full((H, W), 24.0, dtype=np.float32)
+    spec = np.full((H, W), 22.0, dtype=np.float32)
     alpha = np.full((H, W), 205.0, dtype=np.float32)
 
-    # 1. Tile 0 (left half): use Norma.png micro-relief gently attenuated so no faceted rainbow artifacts!
-    # Keep high-frequency surface detail while dampening extreme baked-wheel circles in bottom-left
-    nx[:, :2048] = 128.0 + (norm_t0[:, :, 0] - 128.0) * 0.65
-    ny[:, :2048] = 128.0 + ((255.0 - norm_t0[:, :, 1]) - 128.0) * 0.65
-    spec[:, :2048] = np.clip((1.0 - rough_t0) * 48.0 + 16.0, 12.0, 95.0)
-    alpha[:, :2048] = np.clip(175.0 + rough_t0 * 60.0, 165.0, 240.0)
-
-    # 2. Tile 3 (top-right): 3D seamless rolled-homogeneous-armor (RHA) steel micro-grain + cast mantlet pitting!
-    px3 = pos[:1536, 2048:, 0]
-    py3 = pos[:1536, 2048:, 1]
-    pz3 = pos[:1536, 2048:, 2]
-    # Rolled steel fine pitting (3D continuous -> zero seam!)
-    rha_x = value_noise_3d(px3, py3, pz3, 38.0, 501) - 0.5
-    rha_y = value_noise_3d(px3, py3, pz3, 38.0, 509) - 0.5
-    # Coarser cast steel roughness on mantlet & cupola (y > 0.85, z > 1.15 or cupola ring)
-    is_cast = ((pz3 > 1.15) & (py3 > 0.72) & (np.abs(px3) < 0.45)) | (py3 > 1.62)
-    amp = np.where(is_cast, 24.0, 11.0).astype(np.float32)
-    nx[:1536, 2048:] = 128.0 + rha_x * amp
-    ny[:1536, 2048:] = 128.0 + rha_y * amp
-    spec[:1536, 2048:] = 22.0 + (0.5 - rha_x) * 14.0
-    alpha[:1536, 2048:] = 195.0 + ao[:1536, 2048:] * 35.0
+    # 1. Unified clean 3D seamless Rolled Homogeneous Armor (RHA) micro-grain across BOTH Tile 0 (Hull) & Tile 3 (Turret)!
+    px_all = pos[:, :, 0]
+    py_all = pos[:, :, 1]
+    pz_all = pos[:, :, 2]
+    rha_x = (value_noise_3d(px_all, py_all, pz_all, 36.0, 501) - 0.5) * 0.70 + (value_noise_3d(px_all, py_all, pz_all, 14.0, 523) - 0.5) * 0.30
+    rha_y = (value_noise_3d(px_all, py_all, pz_all, 36.0, 509) - 0.5) * 0.70 + (value_noise_3d(px_all, py_all, pz_all, 14.0, 541) - 0.5) * 0.30
+    # Slightly coarser cast-steel pitting on mantlet, commander cupola, and bow MG Kugelblende ball mount
+    is_cast = (
+        ((pz_all > 1.15) & (py_all > 0.72) & (np.abs(px_all) < 0.45))
+        | (py_all > 1.62)
+        | ((pz_all > 2.35) & (px_all > 0.35) & (px_all < 0.95) & (py_all > 0.15) & (py_all < 0.60))
+    )
+    amp = np.where(is_cast, 20.0, 9.5).astype(np.float32)
+    nx[:, :] = 128.0 + rha_x * amp
+    ny[:, :] = 128.0 + rha_y * amp
+    spec[:, :] = 20.0 + (0.5 - rha_x) * 14.0
+    alpha[:, :] = 192.0 + ao * 38.0
 
     # Boost specular on bare steel, gunmetal, optics, and worn armor edges!
     is_metal = (mat == MAT_STEEL) | (mat == MAT_GUNMET)
@@ -797,13 +783,14 @@ def _build_norsp_maps(bake: dict, tex_src_dir: str) -> tuple:
     spec = np.clip(spec + wear * 46.0, 10.0, 130.0)
     alpha = np.where(is_metal, np.clip(alpha - 28.0, 145.0, 220.0), alpha)
 
-    # 3. Zone 2 (Tracks: x=2048..2730, y=1536..2048): raised grouser bar normal relief!
-    ty = np.linspace(0, 1, 512, dtype=np.float32)[:, None]
-    dy_gr = np.cos(ty * math.pi * 16.0) * 28.0
-    nx[1536:2048, 2048:2730] = 128.0
-    ny[1536:2048, 2048:2730] = np.clip(128.0 + dy_gr, 90.0, 166.0)
-    spec[1536:2048, 2048:2730] = np.where(np.sin(ty * math.pi * 16.0) > 0.35, 88.0, 26.0)
-    alpha[1536:2048, 2048:2730] = 185.0
+    # 3. Zone 2 (Tracks: x=2048..2730, y=1536..2048): subtle cast-steel grain (no artificial horizontal bars!)
+    rng_n = np.random.default_rng(1945)
+    tnx = np.array(Image.fromarray((rng_n.random((64, 84)) * 255).astype(np.uint8)).resize((682, 512), Image.BICUBIC), dtype=np.float32) / 255.0
+    tny = np.array(Image.fromarray((rng_n.random((64, 84)) * 255).astype(np.uint8)).resize((682, 512), Image.BICUBIC), dtype=np.float32) / 255.0
+    nx[1536:2048, 2048:2730] = np.clip(128.0 + (tnx - 0.5) * 18.0, 110.0, 146.0)
+    ny[1536:2048, 2048:2730] = np.clip(128.0 + (tny - 0.5) * 18.0, 110.0, 146.0)
+    spec[1536:2048, 2048:2730] = np.clip(40.0 + tnx * 36.0, 24.0, 86.0)
+    alpha[1536:2048, 2048:2730] = 188.0
 
     # 4a. Zone 3a (Interior swatches: x=2730..2858, y=1536..2048): zero-glare matte black well + matte underside
     nx[1536:2048, 2730:2858] = 128.0
@@ -916,8 +903,7 @@ def _synthesize_diffuse(scheme: str, bake: dict, shared_noise: dict, detail_t0: 
     deck_grime = np.clip((ny - 0.55) * 1.8, 0.0, 1.0) * np.clip((n_fine - 0.52) * 1.6, 0.0, 0.24)
     col *= (patina * (1.0 - deck_grime))[..., None]
 
-    # 4. Subtle Tile 0 high-frequency weld/panel shading from Norma.png gradient (left half only)
-    col[:, :2048] *= detail_t0[:, :, None]
+    # 4. (Removed misplaced Tile-1 Norma.png shading from Tile 0 hull!)
 
     # 5. Realistic gun-muzzle propellant soot (front of KwK 43 L/71 barrel z > 5.30m) & rear exhaust soot
     muzzle_soot = np.clip((z - 5.25) / 0.75, 0.0, 1.0) * (np.abs(x) < 0.35) * (y > 0.75) * (y < 1.35)
@@ -1024,13 +1010,8 @@ def build_all_tiger2_textures(V_gt, VT, VN_gt, objs, tex_src_dir: str, work_dir:
     }
     print(f"[bake] Precomputed 7 shared 3D continuous noise/dot fields in {time.time()-t_n:.2f}s")
 
-    # Extract subtle panel/weld luminance detail from Tile 0 Norma.png (high-pass curvature shading)
-    files = os.listdir(tex_src_dir)
-    norm_path = next(os.path.join(tex_src_dir, fn) for fn in files if 'norma' in fn.lower() and fn.lower().endswith('.png'))
-    norm_t0 = np.array(Image.open(norm_path).convert('RGB'), dtype=np.float32)
-    # Deviation from flat normal (128,128) highlights weld seams & bolts gently (0.86..1.04)
-    ndev = np.sqrt(((norm_t0[:, :, 0] - 128.0) / 128.0) ** 2 + ((norm_t0[:, :, 1] - 128.0) / 128.0) ** 2)
-    detail_t0 = np.clip(1.02 - ndev * 0.22, 0.84, 1.04).astype(np.float32)
+    # Tile-0 detail multiplier kept neutral (1.0) because source Norma.png belongs to UDIM Tile 1 (tracks/wheels)!
+    detail_t0 = None
 
     # 1. Build normal/specular maps (base + winter)
     norsp_base, norsp_wint = _build_norsp_maps(bake, tex_src_dir)
