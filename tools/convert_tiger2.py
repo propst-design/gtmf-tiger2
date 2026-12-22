@@ -841,9 +841,100 @@ def main(out_dir=None):
     if target_dir == MOD_DIR:
         build_text_loc()
     write_loose_textpacks(target_dir)
+    build_whatif_campaigns(target_dir)
     if target_dir == MOD_DIR:
         register_in_paths_cfgpack()
     print(f"\n=== FULL CUSTOM TIGER II MOD BUILT SUCCESSFULLY -> {target_dir}! ===")
+
+def build_whatif_campaigns(target_dir=MOD_DIR):
+    """Build standalone What-If Stepanovka (July 30, 1943) GER & RUS operations where
+    8./2 TR SS 'Das Reich' is equipped with Tiger IIs (6 total: 2 cmd + 2x2 platoons),
+    while 9./3 TR SS 'Totenkopf' keeps its historical Tiger Is and vanilla 07_30_Stepanovka stays untouched."""
+    src_dir = 'data/oprum/shared/camps/1943_07_Mius'
+    chap_id = '1943_07_Mius_Tiger2'
+    out_dir = f'{target_dir}/shared/camps/{chap_id}'
+    os.makedirs(out_dir, exist_ok=True)
+
+    # Copy chapter thumbnail TGA under matching lowercase chapter filename
+    src_tga = f'{src_dir}/1943_07_mius.tga'
+    if os.path.exists(src_tga):
+        shutil.copy2(src_tga, f'{out_dir}/1943_07_mius_tiger2.tga')
+
+    # Pool replacement map for 8./2 TR SS 'Das Reich' ONLY (we_tk_tr_9c_* stays Tiger I!)
+    t2_pools = {
+        'we_dr_tr_8c_com': {'wer_pz6e_ccom': 'wer_pz6b_ccom', 'rn_wer_pz6e': 'wer_pz6b'},
+        'we_dr_tr_8c_1p':  {'rn_wer_pz6e_com': 'wer_pz6b_com', 'rn_wer_pz6e': 'wer_pz6b'},
+        'we_dr_tr_8c_2p':  {'rn_wer_pz6e_com': 'wer_pz6b_com', 'rn_wer_pz6e': 'wer_pz6b'},
+    }
+
+    for side in ('GER', 'RUS'):
+        src_camp = f'{src_dir}/07_30_Stepanovka_{side}.campack2'
+        if not os.path.exists(src_camp):
+            print(f"WARNING: missing vanilla campaign {src_camp}; skipping What-If {side}")
+            continue
+        op_id = f'07_30_Stepanovka_T2_{side}'
+        out_camp = f'{out_dir}/{op_id}.campack2'
+
+        info = crc_azp3_check(src_camp)
+        items = []
+        swapped_count = 0
+        for e in info['entries']:
+            raw = extract_by_name(src_camp, e['name'], typ=e['type'], loc=e['loc'])
+            if e['name'] == 'desc' and e['type'] == 'config':
+                ds = parse_azcf(raw)
+                # 1. Update i_campgen:campgen IDs so operation & saves are 100% separate from vanilla
+                new_kv = []
+                for k, t, v in ds['blocks'][1]['kv']:
+                    if k == 'chap_id': v = chap_id
+                    elif k == 'op_id': v = op_id
+                    elif k == 'shared': v = op_id
+                    new_kv.append((k, t, v))
+                ds['blocks'][1]['kv'] = new_kv
+
+                # 2. Swap ONLY we_dr_tr_8c_* pools from Tiger I -> Tiger II
+                for b in ds['blocks']:
+                    if b['name'] in t2_pools:
+                        rep = t2_pools[b['name']]
+                        for ci in b['children']:
+                            pb = ds['blocks'][ci]
+                            if pb['name'] == 'pool':
+                                for row in pb.get('rows', []):
+                                    if row and row[0] in rep:
+                                        row[0] = rep[row[0]]
+                                        swapped_count += 1
+                raw = write_azcf(ds)
+            elif e['name'] == 'text' and e['type'] == 'text':
+                tx = parse_aztx(raw)
+                new_entries = []
+                for k, vals in tx['entries']:
+                    vals = list(vals)
+                    if e['loc'] == 'loc_eng':
+                        if k == 'op_chap':
+                            vals = ['Mius-Front (Tiger II What-If)\n\x06July, 1943\n\x06USSR - Germany']
+                        elif k == 'op_name':
+                            vals = ['Stepanovka (Tiger II)\n\x06July 30 - August 2, 1943\n\x045 atk A, 2 gds A']
+                        elif k == 'op_name1':
+                            vals = ['Stepanovka (Tiger II)\n\x06July 30 - August 2, 1943\n\x072 TC SS (8./2 TR Tiger II), 16 MID, 23 TD']
+                        elif k == 'op_we_dr_tr8':
+                            vals = ['MID SS "Das Reich", 8./2 TR (Tiger II)', '8./2 TR (T-II)']
+                    else:
+                        # Clearly tag non-English locales too so they stay distinct from vanilla Stepanovka
+                        if k in ('op_chap', 'op_name', 'op_name1') and vals:
+                            first_nl = vals[0].find('\n')
+                            if first_nl != -1:
+                                vals[0] = vals[0][:first_nl] + ' (Tiger II)' + vals[0][first_nl:]
+                            else:
+                                vals[0] = vals[0] + ' (Tiger II)'
+                        elif k == 'op_we_dr_tr8' and vals:
+                            vals[0] = vals[0] + ' (Tiger II)'
+                    new_entries.append((k, vals))
+                tx['entries'] = new_entries
+                raw = write_aztx(tx)
+            items.append((e['name'], e['type'], e['loc'], raw))
+
+        assert swapped_count == 6, f"Expected 6 Tiger II pool swaps in {op_id}, got {swapped_count}"
+        write_azp3(out_camp, items)
+        print(f"Built What-If campaign {out_camp} ({swapped_count} Tiger II slots, {os.path.getsize(out_camp):,} B)")
 
 def write_loose_textpacks(target_dir=MOD_DIR):
     """Write standalone AZTX .textpack in loc_eng/text/ and shared/text/ so base_shell loads all Tiger II strings cleanly."""
@@ -883,8 +974,9 @@ def build_full_techn_pz6b(all_wheels, chunk_names_set) -> bytes:
     p['j'] = [210000.0, 210000.0, 140000.0, 0.0]
     p['engine_pow'] = 700.0
     p['max_w'] = 3000.0
-    p['fuel_tank'] = 860.0
-    p['fuel_rash'] = 500.0
+    p['fuel_tank'] = 300.0
+    p['fuel_rash'] = 275.0
+    p['pill_rep_time'] = 35.0
     p['arm'] = [185.0, 80.0, 80.0, 40.0]
     p['arm_week'] = [100.0, 80.0, 80.0, 40.0]
     p['armor_thick'] = ARMOR_MAX_MM

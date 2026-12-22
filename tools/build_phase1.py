@@ -74,8 +74,9 @@ def build_techn_pz6b(use_custom_assets=False) -> bytes:
     p['j'] = [210000.0, 210000.0, 140000.0, 0.0]
     p['engine_pow'] = 700.0
     p['max_w'] = 3000.0
-    p['fuel_tank'] = 860.0
-    p['fuel_rash'] = 500.0
+    p['fuel_tank'] = 300.0
+    p['fuel_rash'] = 275.0
+    p['pill_rep_time'] = 35.0
     p['arm'] = [185.0, 80.0, 80.0, 40.0]
     p['arm_week'] = [100.0, 80.0, 80.0, 40.0]
     p['armor_thick'] = 185.0 if use_custom_assets else 150.0
@@ -192,15 +193,25 @@ def build_div_units_ger() -> bytes:
         ub['rows'].append(u)
 
     sb = next(b for b in doc['blocks'] if b['name'] == 'squads')
-    for src, dst in [('wer_pz6h1', 'wer_pz6b'), ('wer_pz6h1_com', 'wer_pz6b_com'), ('wer_pz6h1_ccom', 'wer_pz6b_ccom')]:
+    for src, dst, pts in [
+        ('wer_pz6h1',      'wer_pz6b',      1500),
+        ('wer_pz6h1_com',  'wer_pz6b_com',  1550),
+        ('wer_pz6h1_ccom', 'wer_pz6b_ccom', 1600),
+    ]:
         if not any(r[0] == dst for r in sb['rows']):
             sq = copy.deepcopy(next(r for r in sb['rows'] if r[0] == src))
             sq[0] = dst
-            # Make available across wide date range (BCD 1940-01-01 .. 1999-12-31)
-            sq[13] = 0x19400101
-            sq[14] = 0x19991231
-            # Points cost slightly higher than Tiger I
-            sq[8] = [sq[8][0] + 250, sq[8][1], sq[8][2], sq[8][3]]
+            # Late-war availability window (BCD 1943-07-01 .. 1945-05-01):
+            # keeps 1941-42 & Cold War QBs clean while playable in Summer/Autumn 1943 QB rosters & 1944-45 custom ops
+            sq[13] = 0x19430701
+            sq[14] = 0x19450501
+            # Points cost calibrated to vanilla curve (Pz.IV G=750, Panther D=800, Tiger I=1100, T-64B1=1300)
+            # 3-tank Tiger II platoon (4,550 pts) ~= 4-tank Tiger I platoon (4,450 pts)
+            sq[8] = [pts, sq[8][1], sq[8][2], sq[8][3]]
+            # Operational fuel & ammo supply weight (Tiger I=[4.0, 4.0], vanilla max fuel=4.0 / max ammo=5.0)
+            sq[12] = [4.5, 4.5, 0.0, 0.0]
+            # Rarest availability / AI auto-pick multiplier (0.1 matches T-64B1 & Tiger I company cmd)
+            sq[16] = [0.1, 0.0, 0.0, 0.0]
             sq[18] = 'weru_pz6b'
             sb['rows'].append(sq)
     return write_azcf(doc)
@@ -226,8 +237,8 @@ def build_qbattle() -> bytes:
                 ('div_sprite_op', 's', 'divh_coy'),
                 ('side', 'u', 5391687),
                 ('wei', 'u', 5000),
-                ('beg_date', 'u', 0x19400101),
-                ('end_date', 'u', 0x19991231),
+                ('beg_date', 'u', 0x19430701),
+                ('end_date', 'u', 0x19450501),
             ]
         })
         doc['blocks'].append({
@@ -236,13 +247,13 @@ def build_qbattle() -> bytes:
             'rows': [['wer_squad_sup_mot', 1, 0, '']]
         })
 
-        # Add command & tank platoons under act_platoons
+        # Add command (2 tanks) & heavy tank platoon (3 tanks) under act_platoons
         act = next(b for b in doc['blocks'] if b['name'] == 'act_platoons')
         for pname, code, loc_nm, spr, max_sq, ptype, uid, rows in [
-            ('wer_pz6b_coy_com', 288, 'qbp_wer_pz6b_com', 'plu_tankcmd', 3, 1129140035, 4499001,
+            ('wer_pz6b_coy_com', 288, 'qbp_wer_pz6b_com', 'plu_tankcmd', 2, 1129140035, 4499001,
              [['wer_pz6b_ccom', 1, ''], ['wer_pz6b', 1, '']]),
-            ('wer_pz6b_coy_plat', 289, 'qbp_wer_pz6b_plat', 'pl_tiger', 4, 5395539, 4499002,
-             [['wer_pz6b_com', 1, ''], ['wer_pz6b', 3, '']]),
+            ('wer_pz6b_coy_plat', 289, 'qbp_wer_pz6b_plat', 'pl_tiger', 3, 5395539, 4499002,
+             [['wer_pz6b_com', 1, ''], ['wer_pz6b', 2, '']]),
         ]:
             pi = len(doc['blocks'])
             ppi = pi + 1
