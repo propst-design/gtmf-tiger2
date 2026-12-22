@@ -1,5 +1,7 @@
 # Graviteam Tactics: Mius-Front — Tiger II (Pz.Kpfw. VI Ausf. B) Mod
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Adds a playable, historically modeled **Pz.Kpfw. VI Ausf. B "Tiger II" (Königstiger)** heavy tank to **Graviteam Tactics: Mius-Front**, with custom 3D mesh (`AZG2`), custom Henschel armor/ballistics/KwK 43 88mm L/71 gun & Maybach HL230 P30 physics (`TD1` / `AZCF`), 800mm combat tracks, custom diffuse/normal/wreck textures, and full localization.
 
 Compatible with **Single-Player**, **[gtmf-coop](https://github.com/propst-design/gtmf-coop)** (when installed on both Host and Client), and **[gtmf-trench-dig](https://github.com/propst-design/gtmf-trench-dig)**!
@@ -36,3 +38,9 @@ Double-click **`uninstall_tiger2.bat`** — cleanly unregisters `data\addons\tig
 ## Building from Source
 - **Native Installer**: `cd installer && build_installer.bat` (builds standalone `install_tiger2.exe` with VS 2019+ x64 Build Tools).
 - **Addon Assets**: `tools/` contains the full GRAVITECH3 binary format pipeline (`azp3.py`, `azcf.py`, `azg2.py`, `aztx.py`, `atf1.py`, `convert_tiger2.py`).
+
+---
+
+## License
+
+The source code, build/conversion tools, and installer in this repository are open source under the [MIT License](LICENSE). External third-party 3D model assets and Graviteam Tactics: Mius-Front game files remain the property of their respective owners. Community mod, not affiliated with Graviteam.
