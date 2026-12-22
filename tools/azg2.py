@@ -155,7 +155,10 @@ def build_azg2(chunks_spec: list, materials: list, has_pntl: bool = True) -> byt
                 )
             num_children[p] += 1
 
-    # Collect matrices (only chunks with non-None matrix get an index; tag = 0x80000000 | idx)
+    # Collect matrices (only chunks with non-None matrix get an index).
+    # Verified against vanilla pz6h1.go2 & pz5dl.go2:
+    #   bit 31 (0x80000000 | idx) = translation-only (upper-left 3x3 is identity)
+    #   bit 31 clear (idx)        = full 3x3 rotation + translation matrix
     matrices = []
     mtx_tags = []
     world_mats = []
@@ -168,7 +171,8 @@ def build_azg2(chunks_spec: list, materials: list, has_pntl: bool = True) -> byt
             idx = len(matrices)
             m4 = np.asarray(m, dtype=np.float32).reshape(4, 4)
             matrices.append(m4.reshape(16))
-            mtx_tags.append(0x80000000 | idx)
+            is_trans_only = bool(np.allclose(m4[:3, :3], np.eye(3, dtype=np.float32), atol=1e-5))
+            mtx_tags.append((0x80000000 | idx) if is_trans_only else idx)
             lm = m4
         p = ch['parent']
         wm = (lm @ world_mats[p]) if p >= 0 else lm

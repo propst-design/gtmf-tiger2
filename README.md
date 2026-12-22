@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Adds a playable, historically modeled **Pz.Kpfw. VI Ausf. B "Tiger II" (Königstiger)** heavy tank to **Graviteam Tactics: Mius-Front**, with custom 3D mesh (`AZG2`), custom Henschel armor/ballistics/KwK 43 88mm L/71 gun & Maybach HL230 P30 physics (`TD1` / `AZCF`), 800mm combat tracks, custom diffuse/normal/wreck textures, and full localization.
+Adds a playable, historically modeled **Pz.Kpfw. VI Ausf. B "Tiger II" (Königstiger)** heavy tank to **Graviteam Tactics: Mius-Front**, with custom 3D mesh (`AZG2`), animated crew hatches & unbuttoned crew turnout rigging, 7-periscope Henschel commander cupola, custom Henschel armor/ballistics/KwK 43 88mm L/71 gun & Maybach HL230 P30 physics (`TD1` / `AZCF`), 800mm combat tracks, 3D-baked multi-season camo textures, and full localization.
 
 Compatible with **Single-Player**, **[gtmf-coop](https://github.com/propst-design/gtmf-coop)** (when installed on both Host and Client), and **[gtmf-trench-dig](https://github.com/propst-design/gtmf-trench-dig)**!
 
@@ -24,7 +24,7 @@ Calibrated against vanilla Mius-Front benchmarks (Pz.IV G `750`, Panther D `800`
 ---
 
 ## Install (Ready-to-Play Release)
-1. Download **`gtmf-tiger2-v0.1.1.zip`** from the [Releases](../../releases) page.
+1. Download **`gtmf-tiger2-v0.2.0.zip`** from the [Releases](../../releases) page (or install in 1 click via **GTMF Mod Manager**).
 2. Extract its contents directly into your **`Graviteam Tactics Mius-Front`** game folder (so `data\addons\tiger2\` and `install_tiger2.bat` sit next to `starter_x64.exe`).
 3. Double-click **`install_tiger2.bat`** (safely registers `data\addons\tiger2` in your `data\paths.cfgpack` while preserving **100% of your existing DLCs** and saving a backup `data\paths.cfgpack.tiger2_bak`).
 4. Launch **Graviteam Tactics: Mius-Front** from Steam!

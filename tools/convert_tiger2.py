@@ -14,7 +14,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from azp3 import crc_azp3_check, extract_by_name, write_azp3
 from azcf import parse_azcf, write_azcf
 from aztx import parse_aztx, write_aztx
-from atf1 import build_tiger2_textures, encode_art8
+from atf1 import encode_art8
+from bake_tiger2_tex import build_all_tiger2_textures
 from azg2 import build_azg2, compute_tangents_and_normals
 from build_phase1 import (
     MOD_DIR, build_desc_addpack, build_ammo, build_div_units_ger,
@@ -114,12 +115,22 @@ def to_gt_coords(pts: np.ndarray) -> np.ndarray:
 
 def build_mesh_arrays(V_gt, VT, VN_gt, face_list, pivot=(0.0, 0.0, 0.0), atlas_mode='auto'):
     """Build deduplicated local-space (pos, uv, nrm, tris) with flipped winding (a, c, b) for X-mirror
-    and clean 4096x2048 atlas UV mapping:
-      - Tile 0 (Hull):       left half  U=[0.000..0.500], V=[0.000..1.000] (exact original BaseC!)
-      - Tile 3 / Wheels:     top-right  U=[0.505..0.995], V=[0.005..0.740] (clean seamless Ambush Camo!)
-      - Tracks ('track'):    bot-rightL U=[0.505..0.745], V=[0.755..0.995] (dark weathered manganese steel!)
+    and clean 5-zone non-overlapping 4096x2048 atlas UV mapping:
+      - Tile 0 (Hull):       left half   U=[0.000..0.499], V=[0.000..1.000]
+      - Tile 3 (Turret etc): top-right   U=[0.505..0.995], V=[0.005..0.740] (100% unique 3D-baked!)
+      - Tracks ('track'):    bot-right-L U=[0.505..0.665], V=[0.755..0.995]
+      - Grilles (quad):      bot-right-M U=[0.670..0.830], V=[0.755..0.995]
+      - Wheels ('wheel'):    bot-right-R U=[0.838..0.992], V=[0.758..0.992] (radial planar steel wheel!)
     """
     px, py, pz = pivot
+    # Precompute wheel radius for radial planar wheel UV projection (axle is X, wheel disc lies in Z-Y plane!)
+    wheel_r = 0.42
+    if atlas_mode == 'wheel':
+        vis_all = list({v[0] for tri in face_list for v in tri})
+        if vis_all:
+            lp = V_gt[vis_all] - np.array(pivot)
+            wheel_r = max(0.05, float(np.sqrt(lp[:, 1] ** 2 + lp[:, 2] ** 2).max()))
+
     vmap = {}
     pos_l, uv_l, nrm_l = [], [], []
     tris = []
@@ -138,18 +149,26 @@ def build_mesh_arrays(V_gt, VT, VN_gt, face_list, pivot=(0.0, 0.0, 0.0), atlas_m
                 idx = len(pos_l)
                 vmap[key] = idx
                 p = V_gt[vi]
-                pos_l.append((p[0] - px, p[1] - py, p[2] - pz))
-                if vti >= 0:
+                lx, ly, lz = p[0] - px, p[1] - py, p[2] - pz
+                pos_l.append((lx, ly, lz))
+                if atlas_mode == 'wheel':
+                    # Concentric radial projection onto Zone 4 (center U=0.915, V=0.875)
+                    u0 = max(0.0, min(1.0, 0.5 + 0.48 * (lz / wheel_r)))
+                    v0 = max(0.0, min(1.0, 0.5 - 0.48 * (ly / wheel_r)))
+                    uu = 0.838 + u0 * 0.154
+                    vv = 0.758 + v0 * 0.234
+                    uv_l.append((uu, vv))
+                elif vti >= 0:
                     u0 = max(0.0, min(1.0, float(VT[vti, 0] - tile_u)))
                     v0 = max(0.0, min(1.0, float(1.0 - (VT[vti, 1] - tile_v))))
                     if atlas_mode == 'track':
-                        uu = 0.505 + u0 * 0.240
+                        uu = 0.505 + u0 * 0.160
                         vv = 0.755 + v0 * 0.240
                     elif atlas_mode == 'camo' or (atlas_mode == 'auto' and tile_u >= 1):
                         uu = 0.505 + u0 * 0.490
                         vv = 0.005 + v0 * 0.735
                     else:
-                        # Tile 0 (Hull): exact original BaseC in left half of 4096x2048 atlas!
+                        # Tile 0 (Hull): left half of 4096x2048 atlas
                         uu = u0 * 0.499
                         vv = v0
                     uv_l.append((uu, vv))
@@ -184,8 +203,14 @@ def vertex_cluster_decimate(mesh: dict, grid_size: float) -> dict:
     nrm = mesh.get('nrm')
     qpos = np.round(pos / grid_size).astype(np.int32)
     quv  = np.round(uv * 64.0).astype(np.int32)
-    # Atlas region tag (0=hull left, 1=camo top-right, 2=track bot-rightL, 3=grille bot-rightR)
-    reg = np.where(uv[:, 0] < 0.5, 0, np.where(uv[:, 1] < 0.75, 1, np.where(uv[:, 0] < 0.75, 2, 3))).astype(np.int32)[:, None]
+    # Atlas region tag (0=hull left, 1=tile3 top-right, 2=track, 3=grille, 4=wheel, 5=dark interior, 6=hatch underside)
+    reg = np.where(
+        uv[:, 0] < 0.5, 0,
+        np.where(uv[:, 1] < 0.75, 1,
+                 np.where(uv[:, 0] < 0.668, 2,
+                          np.where(uv[:, 0] < 0.699, np.where(uv[:, 1] < 0.875, 5, 6),
+                                   np.where(uv[:, 0] < 0.834, 3, 4))))
+    ).astype(np.int32)[:, None]
     if nrm is not None:
         qnrm = np.round(nrm * 3.0).astype(np.int32)
         keys = np.hstack([qpos, quv, qnrm, reg])
@@ -225,12 +250,12 @@ def vertex_cluster_decimate(mesh: dict, grid_size: float) -> dict:
 
 def make_grille_quad(V_gt, VT, face_list, pivot=(0.0, 0.0, 0.0)):
     """Replace an overly-subdivided flat engine deck grille (11k-16k tris) with a clean 2-tri textured quad
-    mapped directly into our 4096x2048 atlas engine-grille louvre zone (U=[0.76..0.99], V=[0.76..0.99])."""
+    mapped directly into our 4096x2048 atlas Zone 3b engine-grille louvres (U=[0.702..0.830], V=[0.755..0.995])."""
     vis = [v[0] for tri in face_list for v in tri]
     pts = V_gt[vis] - np.array(pivot)
     mn, mx = pts.min(0), pts.max(0)
     y = float(pts[:, 1].mean())
-    u0, u1, v0, v1 = 0.76, 0.99, 0.76, 0.99
+    u0, u1, v0, v1 = 0.702, 0.830, 0.755, 0.995
     pos = np.array([
         [mn[0], y, mn[2]],
         [mx[0], y, mn[2]],
@@ -241,6 +266,211 @@ def make_grille_quad(V_gt, VT, face_list, pivot=(0.0, 0.0, 0.0)):
     nrm = np.tile(np.array([[0.0, 1.0, 0.0]], dtype=np.float32), (4, 1))
     tris = np.array([[0, 2, 1], [0, 3, 2]], dtype=np.int32)
     return {'pos': pos, 'uv': uv, 'nrm': nrm, 'tris': tris}
+
+def make_hatch_underside(mesh: dict, y_floor: float, uv_pt=(0.682, 0.937)) -> dict:
+    """Create a solid downward-facing underside cap matching the exact silhouette of a hatch lid,
+    so opened hatches (especially upright hinged lids) are solid thick armor slabs from every angle."""
+    pos = mesh['pos']
+    tris = mesh['tris']
+    v0, v1, v2 = pos[tris[:, 0]], pos[tris[:, 1]], pos[tris[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    fl = np.linalg.norm(fn, axis=1)
+    up_mask = (fl > 1e-8) & (fn[:, 1] > 0.35 * fl)
+    up_tris = tris[up_mask]
+    if len(up_tris) == 0:
+        return None
+    used = np.unique(up_tris.ravel())
+    remap = np.full(len(pos), -1, dtype=np.int32)
+    remap[used] = np.arange(len(used), dtype=np.int32)
+    new_pos = pos[used].copy()
+    new_pos[:, 1] = float(y_floor)
+    # Flip winding (0, 2, 1) so (v1-v0)x(v2-v0) points straight DOWN (-Y)!
+    new_tris = remap[up_tris][:, [0, 2, 1]].astype(np.int32)
+    new_uv = np.tile(np.array([uv_pt], dtype=np.float32), (len(new_pos), 1))
+    new_nrm = np.tile(np.array([[0.0, -1.0, 0.0]], dtype=np.float32), (len(new_pos), 1))
+    return {'pos': new_pos, 'uv': new_uv, 'nrm': new_nrm, 'tris': new_tris}
+
+def make_cylindrical_well(center_xz, r_well: float, y_top: float, y_bot: float, pivot=(0.0, 0.0, 0.0), n_seg: int = 24, uv_pt=(0.682, 0.812)) -> dict:
+    """Build a pitch-black matte cylindrical interior well (inward walls + upward dark floor) for an open cupola."""
+    cx = float(center_xz[0] - pivot[0])
+    cz = float(center_xz[1] - pivot[2])
+    yt = float(y_top - pivot[1])
+    yb = float(y_bot - pivot[1])
+    ang = np.linspace(0.0, 2.0 * math.pi, n_seg, endpoint=False)
+    ca, sa = np.cos(ang), np.sin(ang)
+
+    pos_l, nrm_l, tris_l = [], [], []
+    # Inward-facing cylinder wall: verify (v1-v0)x(v2-v0) points INWARD toward (cx, cz)!
+    for i in range(n_seg):
+        j = (i + 1) % n_seg
+        x0, z0 = cx + r_well * ca[i], cz + r_well * sa[i]
+        x1, z1 = cx + r_well * ca[j], cz + r_well * sa[j]
+        n0 = (-ca[i], 0.0, -sa[i])
+        n1 = (-ca[j], 0.0, -sa[j])
+        base = len(pos_l)
+        pos_l.extend([(x0, yt, z0), (x1, yt, z1), (x1, yb, z1), (x0, yb, z0)])
+        nrm_l.extend([n0, n1, n1, n0])
+        # Check cross product direction for triangle (0, 1, 2):
+        # e1 = (dx, 0, dz), e2 = (dx, yb-yt, dz) -> e1 x e2 = (dz*(yt-yb), 0, -dx*(yt-yb))
+        # On unit circle (cos, sin), tangent (dx, dz) = (-sin, cos), so e1 x e2 ~ (cos, 0, sin) = OUTWARD!
+        # Therefore INWARD winding is (0, 2, 1) and (0, 3, 2)!
+        tris_l.append((base + 0, base + 2, base + 1))
+        tris_l.append((base + 0, base + 3, base + 2))
+
+    # Upward-facing dark floor disc at y_bot: cross must point +Y!
+    ctr_idx = len(pos_l)
+    pos_l.append((cx, yb, cz))
+    nrm_l.append((0.0, 1.0, 0.0))
+    ring_start = len(pos_l)
+    for i in range(n_seg):
+        pos_l.append((cx + r_well * ca[i], yb, cz + r_well * sa[i]))
+        nrm_l.append((0.0, 1.0, 0.0))
+    for i in range(n_seg):
+        j = (i + 1) % n_seg
+        # (cos_j, 0, sin_j) x (cos_i, 0, sin_i) has y = sin_j*cos_i - cos_j*sin_i = sin(j-i) > 0 (+Y)!
+        tris_l.append((ctr_idx, ring_start + j, ring_start + i))
+
+    pos = np.array(pos_l, dtype=np.float32)
+    nrm = np.array(nrm_l, dtype=np.float32)
+    uv = np.tile(np.array([uv_pt], dtype=np.float32), (len(pos), 1))
+    return {'pos': pos, 'uv': uv, 'nrm': nrm, 'tris': np.array(tris_l, dtype=np.int32)}
+
+def make_rect_well(x0: float, x1: float, z0: float, z1: float, y_top: float, y_bot: float, pivot=(0.0, 0.0, 0.0), uv_pt=(0.682, 0.812)) -> dict:
+    """Build a pitch-black matte rectangular recessed interior hatch shaft (4 inward walls + upward floor)."""
+    px, py, pz = pivot
+    xa, xb = float(x0 - px), float(x1 - px)
+    za, zb = float(z0 - pz), float(z1 - pz)
+    yt, yb = float(y_top - py), float(y_bot - py)
+
+    pos_l, nrm_l, tris_l = [], [], []
+    def add_quad(p0, p1, p2, p3, nrm_v):
+        base = len(pos_l)
+        pos_l.extend([p0, p1, p2, p3])
+        nrm_l.extend([nrm_v] * 4)
+        # Ensure (v1-v0)x(v2-v0) aligns with nrm_v!
+        c = np.cross(np.array(p1) - np.array(p0), np.array(p2) - np.array(p0))
+        if float(np.dot(c, np.array(nrm_v))) >= 0.0:
+            tris_l.extend([(base, base + 1, base + 2), (base, base + 2, base + 3)])
+        else:
+            tris_l.extend([(base, base + 2, base + 1), (base, base + 3, base + 2)])
+
+    # Floor (+Y)
+    add_quad((xa, yb, za), (xb, yb, za), (xb, yb, zb), (xa, yb, zb), (0.0, 1.0, 0.0))
+    # Left wall (x=xa, inward normal +X)
+    add_quad((xa, yt, za), (xa, yt, zb), (xa, yb, zb), (xa, yb, za), (1.0, 0.0, 0.0))
+    # Right wall (x=xb, inward normal -X)
+    add_quad((xb, yt, zb), (xb, yt, za), (xb, yb, za), (xb, yb, zb), (-1.0, 0.0, 0.0))
+    # Rear wall (z=za, inward normal +Z)
+    add_quad((xb, yt, za), (xa, yt, za), (xa, yb, za), (xb, yb, za), (0.0, 0.0, 1.0))
+    # Front wall (z=zb, inward normal -Z)
+    add_quad((xa, yt, zb), (xb, yt, zb), (xb, yb, zb), (xa, yb, zb), (0.0, 0.0, -1.0))
+
+    pos = np.array(pos_l, dtype=np.float32)
+    nrm = np.array(nrm_l, dtype=np.float32)
+    uv = np.tile(np.array([uv_pt], dtype=np.float32), (len(pos), 1))
+    return {'pos': pos, 'uv': uv, 'nrm': nrm, 'tris': np.array(tris_l, dtype=np.int32)}
+
+def make_spindle_pin(radius: float, y_top: float, y_bot: float, n_seg: int = 12, uv_pt=(0.56, 0.86)) -> dict:
+    """Create a dark-steel telescoping lift-spindle cylinder at local (0, y, 0) for lift-and-swing hatches,
+    tucked invisibly inside the roof/pintle when closed and anchoring the raised hatch cleanly when lifted."""
+    ang = np.linspace(0.0, 2.0 * math.pi, n_seg, endpoint=False)
+    ca, sa = np.cos(ang), np.sin(ang)
+    pos_l, nrm_l, tris_l = [], [], []
+    for i in range(n_seg):
+        j = (i + 1) % n_seg
+        x0, z0 = radius * ca[i], radius * sa[i]
+        x1, z1 = radius * ca[j], radius * sa[j]
+        n0 = (ca[i], 0.0, sa[i])
+        n1 = (ca[j], 0.0, sa[j])
+        base = len(pos_l)
+        pos_l.extend([(x0, y_top, z0), (x1, y_top, z1), (x1, y_bot, z1), (x0, y_bot, z0)])
+        nrm_l.extend([n0, n1, n1, n0])
+        # Outward-facing winding: (0, 1, 2) and (0, 2, 3) has outward cross product (cos, 0, sin)!
+        tris_l.append((base + 0, base + 1, base + 2))
+        tris_l.append((base + 0, base + 2, base + 3))
+    pos = np.array(pos_l, dtype=np.float32)
+    nrm = np.array(nrm_l, dtype=np.float32)
+    uv = np.tile(np.array([uv_pt], dtype=np.float32), (len(pos), 1))
+    return {'pos': pos, 'uv': uv, 'nrm': nrm, 'tris': np.array(tris_l, dtype=np.int32)}
+
+def punch_rect_hole_in_roof(mesh: dict, x0: float, x1: float, z0: float, z1: float, y_min: float, y_max: float) -> dict:
+    """Clip flat horizontal roof triangles (y in [y_min, y_max], |ny| > 0.85) in local space to punch
+    an exact rectangular hatch opening [x0, x1] x [z0, z1] while preserving UVs, normals, and winding."""
+    pos = mesh['pos']
+    uv  = mesh['uv']
+    nrm = mesh['nrm']
+    tris = mesh['tris']
+
+    def clip_poly_halfplane(poly, axis, val, keep_le: bool):
+        if not poly:
+            return []
+        out = []
+        n = len(poly)
+        for i in range(n):
+            a = poly[i]
+            b = poly[(i + 1) % n]
+            da = (val - a[0][axis]) if keep_le else (a[0][axis] - val)
+            db = (val - b[0][axis]) if keep_le else (b[0][axis] - val)
+            in_a = da >= -1e-7
+            in_b = db >= -1e-7
+            if in_a:
+                out.append(a)
+            if in_a != in_b:
+                t = da / (da - db) if abs(da - db) > 1e-12 else 0.5
+                t = max(0.0, min(1.0, float(t)))
+                p_i = a[0] + t * (b[0] - a[0])
+                u_i = a[1] + t * (b[1] - a[1])
+                n_i = a[2] + t * (b[2] - a[2])
+                nl = float(np.linalg.norm(n_i))
+                if nl > 1e-6:
+                    n_i = n_i / nl
+                out.append((p_i, u_i, n_i))
+        return out
+
+    keep_tris = []
+    extra_pos, extra_uv, extra_nrm, extra_tris = [], [], [], []
+    base_v = len(pos)
+
+    for tri in tris:
+        p0, p1, p2 = pos[tri[0]], pos[tri[1]], pos[tri[2]]
+        ys = (p0[1], p1[1], p2[1])
+        if min(ys) >= y_min and max(ys) <= y_max:
+            xs = (p0[0], p1[0], p2[0])
+            zs = (p0[2], p1[2], p2[2])
+            if max(xs) > x0 + 1e-5 and min(xs) < x1 - 1e-5 and max(zs) > z0 + 1e-5 and min(zs) < z1 - 1e-5:
+                fn = np.cross(p1 - p0, p2 - p0)
+                fl = float(np.linalg.norm(fn))
+                if fl > 1e-9 and abs(fn[1]) > 0.85 * fl:
+                    poly = [
+                        (p0.astype(np.float64), uv[tri[0]].astype(np.float64), nrm[tri[0]].astype(np.float64)),
+                        (p1.astype(np.float64), uv[tri[1]].astype(np.float64), nrm[tri[1]].astype(np.float64)),
+                        (p2.astype(np.float64), uv[tri[2]].astype(np.float64), nrm[tri[2]].astype(np.float64)),
+                    ]
+                    # 4 non-overlapping exterior regions around [x0, x1] x [z0, z1]:
+                    p_left  = clip_poly_halfplane(poly, 0, x0, keep_le=True)
+                    p_right = clip_poly_halfplane(poly, 0, x1, keep_le=False)
+                    p_mid   = clip_poly_halfplane(clip_poly_halfplane(poly, 0, x0, keep_le=False), 0, x1, keep_le=True)
+                    p_rear  = clip_poly_halfplane(p_mid, 2, z0, keep_le=True)
+                    p_front = clip_poly_halfplane(p_mid, 2, z1, keep_le=False)
+                    for piece in (p_left, p_right, p_rear, p_front):
+                        if len(piece) >= 3:
+                            v0_idx = base_v + len(extra_pos)
+                            for vp, vu, vn in piece:
+                                extra_pos.append(vp)
+                                extra_uv.append(vu)
+                                extra_nrm.append(vn)
+                            for k in range(1, len(piece) - 1):
+                                extra_tris.append((v0_idx, v0_idx + k, v0_idx + k + 1))
+                    continue
+        keep_tris.append(tri)
+
+    if not extra_tris and len(keep_tris) == len(tris):
+        return mesh
+    new_pos = np.vstack([pos, np.array(extra_pos, dtype=np.float32)]) if extra_pos else pos
+    new_uv  = np.vstack([uv,  np.array(extra_uv,  dtype=np.float32)]) if extra_uv  else uv
+    new_nrm = np.vstack([nrm, np.array(extra_nrm, dtype=np.float32)]) if extra_nrm else nrm
+    all_tris = keep_tris + extra_tris
+    return {'pos': new_pos, 'uv': new_uv, 'nrm': new_nrm, 'tris': np.array(all_tris, dtype=np.int32)}
 
 def merge_meshes(mesh_list):
     mesh_list = [m for m in mesh_list if m is not None and len(m['tris']) > 0]
@@ -309,6 +539,8 @@ def assign_ballistic_uvs(mesh: dict, role: str) -> dict:
             tname = 'barrel'
         elif role == 'wheel':
             tname = 'wheel'
+        elif role == 'roof':
+            tname = 'roof'
         else:
             tname = 'hull_side'
         uv_per_tri[ti] = tile_uv(tname)
@@ -343,6 +575,20 @@ def trans_matrix(x, y, z):
     m = np.eye(4, dtype=np.float32)
     m[3, 0] = x; m[3, 1] = y; m[3, 2] = z
     return m
+
+def yaw_trans_matrix(x, y, z, yaw_deg: float = 0.0):
+    """DirectX LH row-major yaw+translation matrix matching vanilla pz6h1.go2/pz5dl.go2 camera locators.
+    +yaw_deg rotates forward (+Z) clockwise toward right (+X)."""
+    if abs(yaw_deg) < 1e-4:
+        return trans_matrix(x, y, z)
+    rad = math.radians(yaw_deg)
+    c, s = math.cos(rad), math.sin(rad)
+    return np.array([
+        [ c,  0.0, -s,  0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [ s,  0.0,  c,  0.0],
+        [ x,   y,   z,  1.0],
+    ], dtype=np.float32)
 
 def extract_running_gear(V_gt, VT, VN_gt, objs):
     """Split левая_гусеница_Cube.021 into individual connected components ->
@@ -423,7 +669,7 @@ def extract_running_gear(V_gt, VT, VN_gt, objs):
     id_pts = V_gt[id_vis]; id_ctr = (id_pts.min(0) + id_pts.max(0)) / 2
 
     # Build centered meshes (L0/L1/L2 visual LODs for addins)
-    def make_addin_lods(faces_src, pivot_pt, g1=0.015, g2=0.04, g3=0.08, atlas_mode='camo'):
+    def make_addin_lods(faces_src, pivot_pt, g1=0.015, g2=0.04, g3=0.08, atlas_mode='wheel'):
         m0 = build_mesh_arrays(V_gt, VT, VN_gt, faces_src, pivot=pivot_pt, atlas_mode=atlas_mode)
         if len(m0['tris']) > 900:
             m0 = vertex_cluster_decimate(m0, g1)
@@ -463,7 +709,7 @@ def extract_running_gear(V_gt, VT, VN_gt, objs):
 
     right_wheels = []
     for wtype, wctr, wrad in left_wheels:
-        rt = wtype.replace('_L', '_R')
+        rt = (wtype[:-2] + '_R') if wtype.endswith('_L') else wtype
         rctr = np.array([-wctr[0], wctr[1], wctr[2]])
         right_wheels.append((rt, rctr, wrad))
 
@@ -506,7 +752,23 @@ def main(out_dir=None):
         return pts.min(0), pts.max(0)
 
     grille_names = {'Plane.006_Plane.005', 'Plane.004_Plane', 'Plane_Plane.003', 'Plane.002_Plane.010'}
+    # Moving hatch objects extracted for articulated crew turnout & hatch animations:
+    #   - Commander cupola lid: inner disc of Cylinder.032_Cylinder.042 (r<=0.295, y>=1.718) + swing arm + torsion spring/handle
+    #   - Loader turret roof hatch: Cube.005 + rear grab handle + center latch + 2 moving hinge straps
+    #   - Driver & Bow MG hull roof hatches: left/right halves of Cube.017 + respective grab handles
+    cmd_hatch_extra = {'Cylinder.047_Cylinder.049', 'Cylinder.048_Cylinder.050'}
+    ldr_hatch_objs  = {'Cube.005', 'Cylinder.056_Cylinder.021', 'Cylinder.053_Cylinder.056', 'Cylinder.158', 'Cylinder.061'}
+    drv_hatch_extra = {'Cylinder.038_Cylinder.031'}
+    mg_hatch_extra  = {'Cylinder.186_Cylinder.188'}
+
+    # Precompute exact cupola center XZ for surgical ring-vs-lid split of Cylinder.032_Cylinder.042
+    cup_vis = [v[0] for tri in objs['Cylinder.032_Cylinder.042'] for v in tri]
+    cup_pts = V_gt[cup_vis]
+    cupola_ctr_x = float((cup_pts[:, 0].min() + cup_pts[:, 0].max()) * 0.5)
+    cupola_ctr_z = float((cup_pts[:, 2].min() + cup_pts[:, 2].max()) * 0.5)
+
     hull_faces, turret_faces, mantlet_faces, barrel_faces, bow_mg_faces = [], [], [], [], []
+    cmd_hatch_faces, ldr_hatch_faces, drv_hatch_faces, mg_hatch_faces = [], [], [], []
     grille_faces_list = []
 
     for nm, flist in objs.items():
@@ -514,6 +776,37 @@ def main(out_dir=None):
             continue
         if nm in grille_names:
             grille_faces_list.append(flist)
+            continue
+        if nm == 'Cylinder.032_Cylinder.042':
+            # Clean mathematical ring split at r=0.279m, Y=1.730m: inner raised hatch lid vs outer fixed cupola ring!
+            for tri in flist:
+                pts = V_gt[[tri[0][0], tri[1][0], tri[2][0]]]
+                r = np.sqrt((pts[:, 0] - cupola_ctr_x) ** 2 + (pts[:, 2] - cupola_ctr_z) ** 2)
+                if r.max() <= 0.295 and pts[:, 1].min() >= 1.718:
+                    cmd_hatch_faces.append(tri)
+                else:
+                    turret_faces.append(tri)
+            continue
+        if nm in cmd_hatch_extra:
+            cmd_hatch_faces.extend(flist)
+            continue
+        if nm in ldr_hatch_objs:
+            ldr_hatch_faces.extend(flist)
+            continue
+        if nm == 'Cube.017':
+            # Mirrored front hull roof hatches: X < 0 = Driver (left), X > 0 = Bow MG/Radio Op (right)
+            for tri in flist:
+                cx = float(V_gt[[tri[0][0], tri[1][0], tri[2][0]], 0].mean())
+                if cx < 0.0:
+                    drv_hatch_faces.append(tri)
+                else:
+                    mg_hatch_faces.append(tri)
+            continue
+        if nm in drv_hatch_extra:
+            drv_hatch_faces.extend(flist)
+            continue
+        if nm in mg_hatch_extra:
+            mg_hatch_faces.extend(flist)
             continue
         mn, mx = obj_bounds_raw(nm)
         ctr = (mn + mx) / 2
@@ -537,6 +830,17 @@ def main(out_dir=None):
     t_zmin, t_zmax = float(t_pts[:, 2].min()), float(t_pts[:, 2].max())
     t_ymin = float(t_pts[:, 1].min())
     turret_pivot = (0.0, t_ymin, t_zmin + (t_zmax - t_zmin) * 0.58)
+
+    # Exact hatch pivots (world GT meters):
+    #   - Commander cupola pintle (Cylinder.006_Cylinder.045 center): lift + swing around vertical Y axis
+    #   - Loader hatch front hinge knuckles (Cylinder.157..059 axis): flip forward around horizontal X axis
+    #   - Driver & Bow MG outer-side torsion-bar pivots: lift + swing outward-forward around vertical Y axis
+    cmd_hatch_world = (-0.823, 1.730, -0.315)
+    cmd_hatch_local = tuple(cmd_hatch_world[i] - turret_pivot[i] for i in range(3))
+    ldr_hatch_world = ( 0.558, 1.608, -0.395)
+    ldr_hatch_local = tuple(ldr_hatch_world[i] - turret_pivot[i] for i in range(3))
+    drv_hatch_world = (-0.840, 0.622,  1.760)
+    mg_hatch_world  = ( 0.860, 0.622,  1.760)
 
     # Mantlet trunnion pivot (world GT space): center of mantlet X/Y, rear of mantlet Z
     m_vis = [v[0] for tri in mantlet_faces for v in tri]
@@ -572,34 +876,100 @@ def main(out_dir=None):
     print(f"Pivots (GT meters): turret={tuple(round(x,3) for x in turret_pivot)}, mantlet_w={tuple(round(x,3) for x in mantlet_world)}, barrel_w={tuple(round(x,3) for x in barrel_world)}, barrel_len={muzzle_local_z:.2f}m, bow_mg={tuple(round(x,3) for x in bow_mg_world)} len={bow_mg_len:.2f}m")
 
     # Build L1 meshes in local space of each chunk
-    hull_m1_parts = [build_mesh_arrays(V_gt, VT, VN_gt, hull_faces, pivot=(0.0, 0.0, 0.0))]
+    hull_base_m1 = build_mesh_arrays(V_gt, VT, VN_gt, hull_faces, pivot=(0.0, 0.0, 0.0))
+    # Punch crisp inset openings under Driver & Bow MG hatches (100% hidden under closed trapezoid lids!)
+    # and drop 30cm-deep pitch-black matte interior wells so open hatches reveal real 3D compartment depth!
+    hull_base_m1 = punch_rect_hole_in_roof(hull_base_m1, -0.710, -0.310, 1.580, 1.905, 0.590, 0.635)
+    hull_base_m1 = punch_rect_hole_in_roof(hull_base_m1,  0.350,  0.735, 1.580, 1.905, 0.590, 0.635)
+    hull_m1_parts = [
+        hull_base_m1,
+        make_rect_well(-0.710, -0.310, 1.580, 1.905, 0.625, 0.300, pivot=(0.0, 0.0, 0.0)),
+        make_rect_well( 0.350,  0.735, 1.580, 1.905, 0.625, 0.300, pivot=(0.0, 0.0, 0.0)),
+    ]
     for gf in grille_faces_list:
         hull_m1_parts.append(make_grille_quad(V_gt, VT, gf, pivot=(0.0, 0.0, 0.0)))
-    hull_m1    = merge_meshes(hull_m1_parts)
-    turret_m1  = build_mesh_arrays(V_gt, VT, VN_gt, turret_faces, pivot=turret_pivot)
+    hull_m1 = merge_meshes(hull_m1_parts)
+
+    turret_base_m1 = build_mesh_arrays(V_gt, VT, VN_gt, turret_faces, pivot=turret_pivot)
+    # Punch BOTH the loader roof hatch opening AND the commander cupola roof opening in local turret space,
+    # then drop deep 30-38cm dark matte interior shafts so zero roof triangles can ever z-fight from any distance!
+    tx, ty, tz = turret_pivot
+    turret_base_m1 = punch_rect_hole_in_roof(
+        turret_base_m1, 0.305 - tx, 0.810 - tx, -0.798 - tz, -0.464 - tz, 1.590 - ty, 1.615 - ty
+    )
+    turret_base_m1 = punch_rect_hole_in_roof(
+        turret_base_m1,
+        cupola_ctr_x - 0.24 - tx, cupola_ctr_x + 0.24 - tx,
+        cupola_ctr_z - 0.24 - tz, cupola_ctr_z + 0.24 - tz,
+        1.590 - ty, 1.615 - ty,
+    )
+    turret_m1 = merge_meshes([
+        turret_base_m1,
+        make_rect_well(0.305, 0.810, -0.798, -0.464, 1.605, 1.320, pivot=turret_pivot),
+        make_cylindrical_well((cupola_ctr_x, cupola_ctr_z), 0.276, 1.731, 1.350, pivot=turret_pivot, n_seg=24),
+    ])
+
+    # Build the 4 articulated hatch meshes + solid downward-facing interior underside caps + telescoping lift spindles!
+    cmd_lid_only = build_mesh_arrays(V_gt, VT, VN_gt, [t for t in cmd_hatch_faces if V_gt[[t[0][0], t[1][0], t[2][0]], 1].max() <= 1.795], pivot=cmd_hatch_world)
+    cmd_hatch_m1 = build_mesh_arrays(V_gt, VT, VN_gt, cmd_hatch_faces, pivot=cmd_hatch_world)
+    cmd_hatch_m1 = merge_meshes([
+        cmd_hatch_m1,
+        make_hatch_underside(cmd_lid_only, y_floor=0.001),
+        make_spindle_pin(radius=0.028, y_top=0.048, y_bot=-0.095),
+    ])
+
+    ldr_lid_only = build_mesh_arrays(V_gt, VT, VN_gt, objs['Cube.005'], pivot=ldr_hatch_world)
+    ldr_hatch_m1 = build_mesh_arrays(V_gt, VT, VN_gt, ldr_hatch_faces, pivot=ldr_hatch_world)
+    ldr_hatch_m1 = merge_meshes([ldr_hatch_m1, make_hatch_underside(ldr_lid_only, y_floor=1.582 - ldr_hatch_world[1])])
+
+    drv_lid_only = build_mesh_arrays(V_gt, VT, VN_gt, [t for t in objs['Cube.017'] if V_gt[[t[0][0], t[1][0], t[2][0]], 0].mean() < 0.0], pivot=drv_hatch_world)
+    drv_hatch_m1 = build_mesh_arrays(V_gt, VT, VN_gt, drv_hatch_faces, pivot=drv_hatch_world)
+    drv_hatch_m1 = merge_meshes([
+        drv_hatch_m1,
+        make_hatch_underside(drv_lid_only, y_floor=0.609 - drv_hatch_world[1]),
+        make_spindle_pin(radius=0.022, y_top=0.002, y_bot=-0.088),
+    ])
+
+    mg_lid_only = build_mesh_arrays(V_gt, VT, VN_gt, [t for t in objs['Cube.017'] if V_gt[[t[0][0], t[1][0], t[2][0]], 0].mean() >= 0.0], pivot=mg_hatch_world)
+    mg_hatch_m1 = build_mesh_arrays(V_gt, VT, VN_gt, mg_hatch_faces, pivot=mg_hatch_world)
+    mg_hatch_m1 = merge_meshes([
+        mg_hatch_m1,
+        make_hatch_underside(mg_lid_only, y_floor=0.609 - mg_hatch_world[1]),
+        make_spindle_pin(radius=0.022, y_top=0.002, y_bot=-0.088),
+    ])
+
     mantlet_m1 = build_mesh_arrays(V_gt, VT, VN_gt, mantlet_faces, pivot=mantlet_world)
     barrel_m1  = build_mesh_arrays(V_gt, VT, VN_gt, barrel_faces, pivot=barrel_world)
     bow_mg_m1  = build_mesh_arrays(V_gt, VT, VN_gt, bow_mg_faces, pivot=bow_mg_world)
 
     # Check total L1 vertex count (must be <= 65535 for GXT2 uint16 indices!)
-    tot_v1 = sum(len(m['pos']) for m in (hull_m1, turret_m1, mantlet_m1, barrel_m1, bow_mg_m1))
-    print(f"Raw L1 counts: hull={len(hull_m1['pos'])}v/{len(hull_m1['tris'])}t, turret={len(turret_m1['pos'])}v/{len(turret_m1['tris'])}t, mantlet={len(mantlet_m1['pos'])}v/{len(mantlet_m1['tris'])}t, barrel={len(barrel_m1['pos'])}v/{len(barrel_m1['tris'])}t, bow_mg={len(bow_mg_m1['pos'])}v -> total={tot_v1}v")
+    all_l1 = (hull_m1, turret_m1, mantlet_m1, barrel_m1, bow_mg_m1, cmd_hatch_m1, ldr_hatch_m1, drv_hatch_m1, mg_hatch_m1)
+    tot_v1 = sum(len(m['pos']) for m in all_l1)
+    print(f"Raw L1 counts: hull={len(hull_m1['pos'])}v/{len(hull_m1['tris'])}t, turret={len(turret_m1['pos'])}v/{len(turret_m1['tris'])}t, mantlet={len(mantlet_m1['pos'])}v/{len(mantlet_m1['tris'])}t, barrel={len(barrel_m1['pos'])}v/{len(barrel_m1['tris'])}t, bow_mg={len(bow_mg_m1['pos'])}v, hatches={len(cmd_hatch_m1['pos'])+len(ldr_hatch_m1['pos'])+len(drv_hatch_m1['pos'])+len(mg_hatch_m1['pos'])}v -> total={tot_v1}v")
     if tot_v1 > 65000:
-        hull_m1    = vertex_cluster_decimate(hull_m1, 0.008)
-        turret_m1  = vertex_cluster_decimate(turret_m1, 0.008)
-        mantlet_m1 = vertex_cluster_decimate(mantlet_m1, 0.006)
-        barrel_m1  = vertex_cluster_decimate(barrel_m1, 0.006)
-        tot_v1 = sum(len(m['pos']) for m in (hull_m1, turret_m1, mantlet_m1, barrel_m1, bow_mg_m1))
+        hull_m1      = vertex_cluster_decimate(hull_m1, 0.008)
+        turret_m1    = vertex_cluster_decimate(turret_m1, 0.008)
+        mantlet_m1   = vertex_cluster_decimate(mantlet_m1, 0.006)
+        barrel_m1    = vertex_cluster_decimate(barrel_m1, 0.006)
+        cmd_hatch_m1 = vertex_cluster_decimate(cmd_hatch_m1, 0.006)
+        ldr_hatch_m1 = vertex_cluster_decimate(ldr_hatch_m1, 0.006)
+        drv_hatch_m1 = vertex_cluster_decimate(drv_hatch_m1, 0.006)
+        mg_hatch_m1  = vertex_cluster_decimate(mg_hatch_m1, 0.006)
+        tot_v1 = sum(len(m['pos']) for m in (hull_m1, turret_m1, mantlet_m1, barrel_m1, bow_mg_m1, cmd_hatch_m1, ldr_hatch_m1, drv_hatch_m1, mg_hatch_m1))
         print(f"After light L1 weld: total={tot_v1}v")
     assert tot_v1 <= 65535, f"Still too many L1 verts: {tot_v1}"
 
     # Build L2 & L3 visual LODs (seam-safe & hard-edge-safe so skirmish zoom-out stays crisp!)
-    hull_m2, hull_m3       = vertex_cluster_decimate(hull_m1, 0.035), vertex_cluster_decimate(hull_m1, 0.08)
-    turret_m2, turret_m3   = vertex_cluster_decimate(turret_m1, 0.035), vertex_cluster_decimate(turret_m1, 0.08)
-    mantlet_m2, mantlet_m3 = vertex_cluster_decimate(mantlet_m1, 0.025), vertex_cluster_decimate(mantlet_m1, 0.05)
-    barrel_m2, barrel_m3   = vertex_cluster_decimate(barrel_m1, 0.025), vertex_cluster_decimate(barrel_m1, 0.05)
-    bow_mg_m2, bow_mg_m3   = bow_mg_m1, bow_mg_m1
-    bow_mg_l0              = assign_ballistic_uvs(bow_mg_m1, 'barrel')
+    hull_m2, hull_m3           = vertex_cluster_decimate(hull_m1, 0.035), vertex_cluster_decimate(hull_m1, 0.08)
+    turret_m2, turret_m3       = vertex_cluster_decimate(turret_m1, 0.035), vertex_cluster_decimate(turret_m1, 0.08)
+    mantlet_m2, mantlet_m3     = vertex_cluster_decimate(mantlet_m1, 0.025), vertex_cluster_decimate(mantlet_m1, 0.05)
+    barrel_m2, barrel_m3       = vertex_cluster_decimate(barrel_m1, 0.025), vertex_cluster_decimate(barrel_m1, 0.05)
+    cmd_hatch_m2, cmd_hatch_m3 = vertex_cluster_decimate(cmd_hatch_m1, 0.025), vertex_cluster_decimate(cmd_hatch_m1, 0.05)
+    ldr_hatch_m2, ldr_hatch_m3 = vertex_cluster_decimate(ldr_hatch_m1, 0.025), vertex_cluster_decimate(ldr_hatch_m1, 0.05)
+    drv_hatch_m2, drv_hatch_m3 = vertex_cluster_decimate(drv_hatch_m1, 0.025), vertex_cluster_decimate(drv_hatch_m1, 0.05)
+    mg_hatch_m2, mg_hatch_m3   = vertex_cluster_decimate(mg_hatch_m1, 0.025), vertex_cluster_decimate(mg_hatch_m1, 0.05)
+    bow_mg_m2, bow_mg_m3       = bow_mg_m1, bow_mg_m1
+    bow_mg_l0                  = assign_ballistic_uvs(bow_mg_m1, 'barrel')
 
     # Build L0 (PNTl) clean ballistic collision meshes with exact historical Tiger II Henschel armor plate UVs!
     hull_l0_raw    = build_mesh_arrays(V_gt, VT, VN_gt, objs['Cube.019_Cube.022'], pivot=(0.0, 0.0, 0.0))
@@ -607,11 +977,15 @@ def main(out_dir=None):
     mantlet_l0_raw = vertex_cluster_decimate(mantlet_m1, 0.05)
     barrel_l0_raw  = vertex_cluster_decimate(barrel_m1, 0.05)
 
-    hull_l0    = assign_ballistic_uvs(hull_l0_raw, 'hull')
-    turret_l0  = assign_ballistic_uvs(turret_l0_raw, 'turret')
-    mantlet_l0 = assign_ballistic_uvs(mantlet_l0_raw, 'mantlet')
-    barrel_l0  = assign_ballistic_uvs(barrel_l0_raw, 'barrel')
-    print(f"L0 ballistic tris: hull={len(hull_l0['tris'])}, turret={len(turret_l0['tris'])}, mantlet={len(mantlet_l0['tris'])}, barrel={len(barrel_l0['tris'])}")
+    hull_l0      = assign_ballistic_uvs(hull_l0_raw, 'hull')
+    turret_l0    = assign_ballistic_uvs(turret_l0_raw, 'turret')
+    mantlet_l0   = assign_ballistic_uvs(mantlet_l0_raw, 'mantlet')
+    barrel_l0    = assign_ballistic_uvs(barrel_l0_raw, 'barrel')
+    cmd_hatch_l0 = assign_ballistic_uvs(vertex_cluster_decimate(cmd_hatch_m1, 0.06), 'roof')
+    ldr_hatch_l0 = assign_ballistic_uvs(vertex_cluster_decimate(ldr_hatch_m1, 0.06), 'roof')
+    drv_hatch_l0 = assign_ballistic_uvs(vertex_cluster_decimate(drv_hatch_m1, 0.06), 'roof')
+    mg_hatch_l0  = assign_ballistic_uvs(vertex_cluster_decimate(mg_hatch_m1, 0.06), 'roof')
+    print(f"L0 ballistic tris: hull={len(hull_l0['tris'])}, turret={len(turret_l0['tris'])}, mantlet={len(mantlet_l0['tris'])}, barrel={len(barrel_l0['tris'])}, hatches={len(cmd_hatch_l0['tris'])+len(ldr_hatch_l0['tris'])+len(drv_hatch_l0['tris'])+len(mg_hatch_l0['tris'])}")
 
     # 3. Assemble complete BFS-ordered chunk hierarchy for pz6b.go2!
     # Every child group of a parent MUST be contiguous!
@@ -658,6 +1032,9 @@ def main(out_dir=None):
 
     # Level 2 (children of d_hull — MUST all be added contiguously!)
     add_chunk('d_head', 'd_hull', trans_matrix(*turret_pivot), [turret_l0, turret_m1, turret_m2, turret_m3])
+    # Articulated front hull roof hatches (lift-and-swing around vertical Y torsion-bar pivots!)
+    add_chunk('d_drv_hatch',  'd_hull', trans_matrix(*drv_hatch_world), [drv_hatch_l0, drv_hatch_m1, drv_hatch_m2, drv_hatch_m3])
+    add_chunk('d_mgun_hatch', 'd_hull', trans_matrix(*mg_hatch_world),  [mg_hatch_l0,  mg_hatch_m1,  mg_hatch_m2,  mg_hatch_m3])
     # 22 wheel attach points (d_wheel_01..11 = LEFT, d_wheel_12..22 = RIGHT) with L0 collision boxes!
     all_wheels = rg['left_wheels'] + rg['right_wheels']
     for wi, (wtype, wctr, wrad) in enumerate(all_wheels):
@@ -669,8 +1046,8 @@ def main(out_dir=None):
     # Hull internal damage modules & crew hitboxes (REAL 3D L0 boxes matching pz6h1.go2!)
     hull_hitboxes = [
         ('p_transm',      ( 0.00, -0.45,  1.85), (0.85, 0.30, 1.15)),
-        ('p_driver',      (-0.52, -0.05,  1.90), (0.22, 0.52, 0.36)),
-        ('p_mgunner',     ( 0.62, -0.05,  1.90), (0.22, 0.50, 0.35)),
+        ('p_driver',      (-0.54, -0.05,  1.78), (0.22, 0.52, 0.36)),
+        ('p_mgunner',     ( 0.56, -0.05,  1.78), (0.22, 0.50, 0.35)),
         ('p_radio',       ( 0.25,  0.10,  1.75), (0.18, 0.24, 0.36)),
         ('p_ammo_01',     (-1.05,  0.15,  0.30), (0.30, 0.20, 0.72)),
         ('p_ammo_02',     ( 1.05,  0.15,  0.30), (0.30, 0.20, 0.72)),
@@ -685,66 +1062,74 @@ def main(out_dir=None):
     for pname, ppos, phalf in hull_hitboxes:
         add_chunk(pname, 'd_hull', trans_matrix(*ppos), [make_box_l0(*phalf, 'wheel')])
 
+    # Calibrated crew seats, turnout locators (matched to vanilla pz6_driver / pz3_mgunner pose offsets!),
+    # and external bail-out ground spawn locators (matching vanilla pz6h1.go2 hull-parented exits!)
     hull_locators = [
-        ('s_driver',            (-0.52,  0.20,  1.95)),
-        ('s_driver_exit',       (-0.52,  0.80,  1.95)),
-        ('s_driver_out',        (-0.52,  1.00,  1.95)),
-        ('s_camera_driver',     (-0.52,  0.55,  2.15)),
-        ('s_camera_driver_01',  (-0.52,  0.72,  2.00)),
-        ('s_camera_driver_02',  (-0.52,  0.55,  2.25)),
-        ('s_mgunner',           ( 0.62,  0.20,  1.95)),
-        ('s_mgunner_exit',      ( 0.62,  0.80,  1.95)),
-        ('s_mgunner_out',       ( 0.62,  1.00,  1.95)),
-        ('s_camera_mgunner_01', ( 0.62,  0.72,  2.00)),
-        ('s_fire_01',           ( 0.00,  0.70, -2.20)),
-        ('s_fire_02',           ( 0.00,  0.80,  0.00)),
-        ('s_fire_03',           (-0.52,  0.70,  1.95)),
-        ('s_fire_04',           ( 0.62,  0.70,  1.95)),
-        ('s_fire_05',           ( 0.00,  0.70, -1.20)),
-        ('s_smoke_01',          (-0.35,  0.35, -3.55)),
-        ('s_smoke_02',          ( 0.35,  0.35, -3.55)),
-        ('s_vent_01',           (-0.85,  0.70, -2.40)),
-        ('s_vent_02',           ( 0.85,  0.70, -2.40)),
-        ('s_trace_01',          (-1.45, -1.25, -2.70)),
-        ('s_trace_02',          ( 1.45, -1.25, -2.70)),
-        ('s_water_line',        ( 0.00, -0.05,  0.00)),
-        ('s_pricep',            ( 0.00, -0.35, -3.65)),
-        ('s_light_01',          ( 0.00,  0.54,  2.75)),
-        ('s_light_02',          ( 0.00,  0.54, -3.55)),
+        ('s_driver',            (-0.52,  0.24,  1.74),   0.0),
+        ('s_driver_exit',       (-2.55,  0.35,  1.85),   0.0),
+        ('s_driver_out',        (-0.52,  0.695, 1.74),   0.0),   # Centered in driver hatch opening (+0.06m above hatch top!)
+        ('s_camera_driver',     (-0.52,  0.66,  2.22),   0.0),   # Main driver periscope (Cube.023_Cube.073)
+        ('s_camera_driver_01',  (-0.68,  0.68,  2.08), -45.0),   # Driver oblique left periscope
+        ('s_camera_driver_02',  (-0.52,  0.66,  2.28),   0.0),   # Driver direct/unbuttoned view
+        ('s_mgunner',           ( 0.55,  0.24,  1.74),   0.0),
+        ('s_mgunner_exit',      ( 2.55,  0.35,  1.85),   0.0),
+        ('s_mgunner_out',       ( 0.55,  0.690, 1.74),   0.0),   # Centered in bow MG hatch opening (+0.055m above hatch top!)
+        ('s_camera_mgunner_01', ( 0.84,  0.68,  2.11), +45.0),   # Bow MG/radio oblique right periscope (Cube.025)
+        ('s_commander_exit',    (-2.60,  0.35, -0.35),   0.0),   # External left bail-out point
+        ('s_gunner_exit',       (-2.60,  0.35, -1.25),   0.0),   # External left-rear bail-out point
+        ('s_loader_exit',       ( 2.60,  0.35, -0.65),   0.0),   # External right bail-out point
+        ('s_fire_01',           ( 0.00,  0.70, -2.20),   0.0),
+        ('s_fire_02',           ( 0.00,  0.80,  0.00),   0.0),
+        ('s_fire_03',           (-0.52,  0.70,  1.74),   0.0),
+        ('s_fire_04',           ( 0.55,  0.70,  1.74),   0.0),
+        ('s_fire_05',           ( 0.00,  0.70, -1.20),   0.0),
+        ('s_smoke_01',          (-0.35,  0.35, -3.55),   0.0),
+        ('s_smoke_02',          ( 0.35,  0.35, -3.55),   0.0),
+        ('s_vent_01',           (-0.85,  0.70, -2.40),   0.0),
+        ('s_vent_02',           ( 0.85,  0.70, -2.40),   0.0),
+        ('s_trace_01',          (-1.45, -1.25, -2.70),   0.0),
+        ('s_trace_02',          ( 1.45, -1.25, -2.70),   0.0),
+        ('s_water_line',        ( 0.00, -0.05,  0.00),   0.0),
+        ('s_pricep',            ( 0.00, -0.35, -3.65),   0.0),
+        ('s_light_01',          ( 0.00,  0.54,  2.75),   0.0),
+        ('s_light_02',          ( 0.00,  0.54, -3.55),   0.0),
     ]
-    for lname, lpos in hull_locators:
-        add_chunk(lname, 'd_hull', trans_matrix(*lpos))
+    for lname, lpos, lyaw in hull_locators:
+        add_chunk(lname, 'd_hull', yaw_trans_matrix(*lpos, lyaw))
 
     # Level 3a (children of d_head)
     add_chunk('d_gunmask', 'd_head', trans_matrix(*mantlet_local), [mantlet_l0, mantlet_m1, mantlet_m2, mantlet_m3])
+    # Articulated turret roof hatches (commander lift-and-swing cupola + loader forward-hinged flap!)
+    add_chunk('d_hatch_02', 'd_head', trans_matrix(*cmd_hatch_local), [cmd_hatch_l0, cmd_hatch_m1, cmd_hatch_m2, cmd_hatch_m3])
+    add_chunk('d_hatch_03', 'd_head', trans_matrix(*ldr_hatch_local), [ldr_hatch_l0, ldr_hatch_m1, ldr_hatch_m2, ldr_hatch_m3])
     turret_hitboxes = [
         ('p_rothead',   ( 0.00,  0.06, -0.05), (1.05, 0.10, 1.05)),
-        ('p_commander', (-0.48,  0.48, -0.28), (0.21, 0.56, 0.28)),
+        ('p_commander', (cupola_ctr_x - tx, 0.48, cupola_ctr_z - tz), (0.21, 0.56, 0.28)),
         ('p_gunner',    (-0.44,  0.42,  0.38), (0.22, 0.52, 0.26)),
-        ('p_loader',    ( 0.48,  0.42, -0.10), (0.22, 0.52, 0.28)),
+        ('p_loader',    ( 0.558 - tx, 0.42, -0.631 - tz), (0.22, 0.52, 0.28)),
     ]
     for pname, ppos, phalf in turret_hitboxes:
         add_chunk(pname, 'd_head', trans_matrix(*ppos), [make_box_l0(*phalf, 'wheel')])
 
+    # Exact 7 Henschel Tiger II cupola periscope hoods ringing 360 deg around cupola center (-0.46, +1.14, -0.22)
+    # + vanilla-calibrated s_commander_out (rim - 0.14m for pz3_commander) and s_loader_out (roof - 0.22m for pz3_loader)!
     turret_locators = [
-        ('s_commander',           (-0.48,  0.70, -0.28)),
-        ('s_commander_exit',      (-0.48,  1.20, -0.28)),
-        ('s_commander_out',       (-0.48,  1.40, -0.28)),
-        ('s_camera_commander',    (-0.48,  1.10, -0.28)),
-        ('s_camera_commander_01', (-0.48,  1.15, -0.28)),
-        ('s_camera_commander_02', (-0.48,  1.15, -0.28)),
-        ('s_camera_commander_03', (-0.48,  1.15, -0.28)),
-        ('s_camera_commander_04', (-0.48,  1.15, -0.28)),
-        ('s_camera_commander_05', (-0.48,  1.15, -0.28)),
-        ('s_gunner',              (-0.44,  0.50,  0.38)),
-        ('s_gunner_exit',         (-0.44,  1.15,  0.38)),
-        ('s_loader',              ( 0.48,  0.55, -0.10)),
-        ('s_loader_exit',         ( 0.48,  1.15, -0.10)),
-        ('s_loader_out',          ( 0.48,  1.30, -0.10)),
-        ('s_camera_loader_01',    ( 0.48,  1.05, -0.10)),
+        ('s_commander',           (cupola_ctr_x - tx, 0.44, cupola_ctr_z - tz),     0.0),
+        ('s_commander_out',       (cupola_ctr_x - tx, 1.595 - ty, cupola_ctr_z - tz), 0.0),  # Cupola rim 1.730 - 0.135m
+        ('s_camera_commander',    (-0.47,  1.15,  0.18),    0.0),  # Cupola periscope 1: Front (0 deg)
+        ('s_camera_commander_01', (-0.14,  1.15,  0.04),  +51.4),  # Cupola periscope 2: Front-Right (+51.4 deg)
+        ('s_camera_commander_02', (-0.06,  1.15, -0.28), +102.9),  # Cupola periscope 3: Right (+102.9 deg)
+        ('s_camera_commander_03', (-0.25,  1.15, -0.58), +154.3),  # Cupola periscope 4: Rear-Right (+154.3 deg)
+        ('s_camera_commander_04', (-0.63,  1.15, -0.60), -154.3),  # Cupola periscope 5: Rear-Left (-154.3 deg)
+        ('s_camera_commander_05', (-0.85,  1.15, -0.35), -102.9),  # Cupola periscope 6: Left (-102.9 deg)
+        ('s_camera_commander_06', (-0.78,  1.15,  0.04),  -51.4),  # Cupola periscope 7: Front-Left (-51.4 deg)
+        ('s_gunner',              (-0.44,  0.42,  0.38),    0.0),
+        ('s_loader',              ( 0.558 - tx, 0.39, -0.631 - tz),    0.0),
+        ('s_loader_out',          ( 0.558 - tx, 1.385 - ty, -0.631 - tz), +25.0),  # Turret roof 1.604 - 0.219m
+        ('s_camera_loader_01',    ( 0.44,  0.99,  0.63),  +35.0),  # Henschel loader roof periscope (Cube.014)
     ]
-    for lname, lpos in turret_locators:
-        add_chunk(lname, 'd_head', trans_matrix(*lpos))
+    for lname, lpos, lyaw in turret_locators:
+        add_chunk(lname, 'd_head', yaw_trans_matrix(*lpos, lyaw))
 
     # Level 3b (children of s_bow_rot): articulated bow MG34 barrel!
     add_chunk('d_mgun', 's_bow_rot', None, [bow_mg_l0, bow_mg_m1, bow_mg_m2, bow_mg_m3])
@@ -755,7 +1140,6 @@ def main(out_dir=None):
     # Coax MG34 firing port (Cylinder.129_Cylinder.131 in TIGR_2.obj sits at world (+0.317, +1.077, +1.587)!)
     add_chunk('d_mgun_01', 'd_gunmask', trans_matrix(0.254, 0.019, 0.045))
     add_chunk('s_camera_gunner', 'd_gunmask', trans_matrix(-0.32, 0.05, 0.20))
-    add_chunk('s_camera_gunner_01', 'd_gunmask', trans_matrix(-0.32, 0.05, 0.25))
 
     # Level 4b (children of d_mgun): muzzle tip of bow MG34 & bow gunner sight!
     add_chunk('s_mgun_02', 'd_mgun', trans_matrix(0.0, 0.0, bow_mg_len + 0.04))
@@ -774,12 +1158,16 @@ def main(out_dir=None):
     pz6b_go2 = build_azg2(chunks, [('pz6b_dift', ''), ('pz6b_dift', 'pz6b_norsp')], has_pntl=True)
     print(f"Built pz6b.go2: {len(pz6b_go2):,} bytes")
 
-    # Build burned-out wreck mesh pz6b_ostov.go2 (single merged hull + turret + gun with scorched texture!)
+    # Build burned-out wreck mesh pz6b_ostov.go2 (single merged hull + turret + gun + hatches with scorched texture!)
     ostov_m1 = merge_meshes([
         hull_m2,
         {'pos': turret_m2['pos'] + np.array(turret_pivot, dtype=np.float32), 'uv': turret_m2['uv'], 'nrm': turret_m2['nrm'], 'tris': turret_m2['tris']},
         {'pos': mantlet_m2['pos'] + np.array(mantlet_world, dtype=np.float32), 'uv': mantlet_m2['uv'], 'nrm': mantlet_m2['nrm'], 'tris': mantlet_m2['tris']},
         {'pos': barrel_m2['pos'] + np.array(barrel_world, dtype=np.float32), 'uv': barrel_m2['uv'], 'nrm': barrel_m2['nrm'], 'tris': barrel_m2['tris']},
+        {'pos': cmd_hatch_m2['pos'] + np.array(cmd_hatch_world, dtype=np.float32), 'uv': cmd_hatch_m2['uv'], 'nrm': cmd_hatch_m2['nrm'], 'tris': cmd_hatch_m2['tris']},
+        {'pos': ldr_hatch_m2['pos'] + np.array(ldr_hatch_world, dtype=np.float32), 'uv': ldr_hatch_m2['uv'], 'nrm': ldr_hatch_m2['nrm'], 'tris': ldr_hatch_m2['tris']},
+        {'pos': drv_hatch_m2['pos'] + np.array(drv_hatch_world, dtype=np.float32), 'uv': drv_hatch_m2['uv'], 'nrm': drv_hatch_m2['nrm'], 'tris': drv_hatch_m2['tris']},
+        {'pos': mg_hatch_m2['pos']  + np.array(mg_hatch_world,  dtype=np.float32), 'uv': mg_hatch_m2['uv'],  'nrm': mg_hatch_m2['nrm'],  'tris': mg_hatch_m2['tris']},
     ])
     ostov_m2 = vertex_cluster_decimate(ostov_m1, 0.12)
     ostov_m3 = vertex_cluster_decimate(ostov_m1, 0.22)
@@ -806,8 +1194,8 @@ def main(out_dir=None):
     write_azp3(f'{target_dir}/shared/packed_data/gos_tiger2.flatdata', gos_items)
     print(f"Wrote {target_dir}/shared/packed_data/gos_tiger2.flatdata ({len(gos_items)} meshes)")
 
-    # 5. Build & pack tex_tiger2.flatdata!
-    tex_dict = build_tiger2_textures(TEX_SRC, 'tiger2_mod/work/tex')
+    # 5. Bake & pack full seasonal + historical camo tex_tiger2.flatdata!
+    tex_dict = build_all_tiger2_textures(V_gt, VT, VN_gt, objs, TEX_SRC, 'tiger2_mod/work/tex')
     tex_items = [(k, 'texture', 'loc_def', v) for k, v in tex_dict.items()]
     write_azp3(f'{target_dir}/shared/packed_data/tex_tiger2.flatdata', tex_items)
     print(f"Wrote {target_dir}/shared/packed_data/tex_tiger2.flatdata ({len(tex_items)} textures)")
@@ -1085,17 +1473,23 @@ def build_full_techn_pz6b(all_wheels, chunk_names_set) -> bytes:
         ['792_SMK_98',       2950],
     ]
 
-    # Update sights (chunk name is in column 1! e.g. 's_camera_gunner', 's_camera_mgunner', etc.)
+    # Update sights (chunk name is in column 1! e.g. 's_camera_gunner', 's_camera_commander_01..06', etc.)
     new_sights = []
     for r in veh['tables']['sights']['rows']:
         if r[1] in chunk_names_set:
             r = copy.deepcopy(r)
             if r[2] == 'tzf9b':
                 r[2] = 'tzf9d'
+            # Upgrade loader's sight from Tiger I side vision slit ('hole') to Henschel Tiger II roof periscope!
+            if r[1] == 's_camera_loader_01':
+                r[2] = 'periscope'
             # Clear driver_cap hatch ref since we don't have an animated driver visor chunk
             if r[7] == 'driver_cap':
                 r[7] = ''
             new_sights.append(r)
+    # Add 7th Henschel commander cupola periscope (s_camera_commander_06 -> full 360-deg coverage!)
+    if 's_camera_commander_06' in chunk_names_set and not any(r[1] == 's_camera_commander_06' for r in new_sights):
+        new_sights.append(['sig_commander_06', 's_camera_commander_06', 'periscope', 0.0, 'sig_commander', '', '', '', '', '', '', ''])
     veh['tables']['sights']['rows'] = new_sights
 
     # Filter tables using the EXACT column holding the chunk name!
@@ -1112,10 +1506,22 @@ def build_full_techn_pz6b(all_wheels, chunk_names_set) -> bytes:
     filter_chunk_col('traces', 1)    # col 1 = s_trace_01..02
     filter_chunk_col('lights', 1)    # col 1 = s_light_01..02
     filter_chunk_col('smk_gen', 0)   # col 0 = s_smoke_01..02, s_vent_01..02
-    # Clear Tiger I-specific detachable/random/hatch/addin/mark/mslot chunks not present in our custom mesh
-    for drop_t in ('detachable', 'random', 'hatchs', 'addins', 'marks', 'mslots', 'rot_elems', 'shell_paths', 'crew_paths', 'crew_fireplaces'):
+    # Clear Tiger I-specific detachable/random/addin/mark/mslot chunks not present in our custom mesh
+    for drop_t in ('detachable', 'random', 'addins', 'marks', 'mslots', 'rot_elems', 'shell_paths', 'crew_paths', 'crew_fireplaces'):
         if drop_t in veh['tables']:
             veh['tables'][drop_t]['rows'] = []
+
+    # Wire up all 4 animated Henschel Tiger II crew hatches (linked to work_places col 11!):
+    #   - commander (d_hatch_02):   lift +0.085m along Y, swing -180 deg around vertical Y pintle (clears 7 periscopes & AA rail!)
+    #   - loader    (d_hatch_03):   flip +115 deg forward around horizontal X hinge knuckles (clears vent fan & Nahverteidigungswaffe!)
+    #   - driver    (d_drv_hatch):  lift +0.068m along Y, swing -190 deg outward-forward around Y (clears turret & periscope!)
+    #   - mgunner   (d_mgun_hatch): lift +0.068m along Y, swing +190 deg outward-forward around Y (clears turret & periscope!)
+    veh['tables']['hatchs']['rows'] = [
+        ['commander', 'd_hatch_02',   0, -180.0, 0.085, 2, 0, 0, 1, 0, 0.0, '', 0.0, 0.0, '', '', False, False, False, '', 'BR_RHATCH', False],
+        ['loader',    'd_hatch_03',   0,  115.0, 0.000, 1, 0, 1, 0, 0, 0.0, '', 0.0, 0.0, '', '', False, False, False, '', 'BR_GHATCH', False],
+        ['driver',    'd_drv_hatch',  0, -190.0, 0.068, 2, 0, 0, 1, 0, 0.0, '', 0.0, 0.0, '', '', False, False, False, '', 'BR_RHATCH', False],
+        ['mgunner',   'd_mgun_hatch', 0,  190.0, 0.068, 2, 0, 0, 1, 0, 0.0, '', 0.0, 0.0, '', '', False, False, False, '', 'BR_RHATCH', False],
+    ]
 
     # Keep the 5 real crew work_places (drop empty wp_des_* tank-rider rows) & verify all chunk refs exist
     if 'work_places' in veh['tables']:
