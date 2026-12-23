@@ -1,6 +1,9 @@
 # Graviteam Tactics: Mius-Front — Tiger II (Pz.Kpfw. VI Ausf. B) Mod
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) ![Status: Early WIP](https://img.shields.io/badge/Status-Early%20WIP-orange.svg)
+
+> [!WARNING]
+> **Early Work-in-Progress (WIP):** This mod is in active early development. Expect rough edges, bugs, and frequent changes as features are tested and refined. Please back up any important campaign saves before use and report issues on the [Issues](https://github.com/propst-design/gtmf-tiger2/issues) page.
 
 Adds a playable, historically modeled **Pz.Kpfw. VI Ausf. B "Tiger II" (Königstiger)** heavy tank to **Graviteam Tactics: Mius-Front**, with custom 3D mesh (`AZG2`), animated crew hatches & unbuttoned crew turnout rigging, 7-periscope Henschel commander cupola, custom Henschel armor/ballistics/KwK 43 88mm L/71 gun & Maybach HL230 P30 physics (`TD1` / `AZCF`), 800mm combat tracks, 3D-baked multi-season camo textures, and full localization.
 
