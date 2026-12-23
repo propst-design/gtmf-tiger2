@@ -15,7 +15,15 @@ Keep this credit if you share or build on the model.
 CODE AND TOOLS
 Source code, conversion tools and installer by propst-design, MIT License:
   https://github.com/propst-design/gtmf-tiger2
-The MIT License does not cover the 3D model or game files.
+The MIT License does not cover the 3D model or any game content.
 
-Graviteam Tactics: Mius-Front game files belong to Graviteam.
-Community mod, not affiliated with Graviteam.
+GRAVITEAM CONTENT (NOT covered by the MIT License)
+The release also contains Graviteam Tactics: Mius-Front game content,
+included only so the mod can work:
+  - Stepanovka campaign files (GER and RUS), modified
+  - Campaign picture, unchanged
+  - Data tables and English text, partly modified
+The underlying game content belongs to Graviteam. This mod grants no
+rights to reuse it.
+
+Community mod, not affiliated with or endorsed by Graviteam.

@@ -27,7 +27,7 @@ Calibrated against vanilla Mius-Front benchmarks (Pz.IV G `750`, Panther D `800`
 ---
 
 ## Install (Ready-to-Play Release)
-1. Download **`gtmf-tiger2-v0.2.2.zip`** from the [Releases](../../releases) page (or install in 1 click via **GTMF Mod Manager**).
+1. Download **`gtmf-tiger2-v0.2.3.zip`** from the [Releases](../../releases) page (or install in 1 click via **GTMF Mod Manager**).
 2. Extract its contents directly into your **`Graviteam Tactics Mius-Front`** game folder (so `data\addons\tiger2\` and `install_tiger2.bat` sit next to `starter_x64.exe`).
 3. Double-click **`install_tiger2.bat`** (safely registers `data\addons\tiger2` in your `data\paths.cfgpack` while preserving **100% of your existing DLCs** and saving a backup `data\paths.cfgpack.tiger2_bak`).
 4. Launch **Graviteam Tactics: Mius-Front** from Steam!
@@ -52,4 +52,8 @@ See [CREDITS.txt](CREDITS.txt), which also ships inside the release zip.
 
 ## License
 
-The source code, build/conversion tools, and installer in this repository are open source under the [MIT License](LICENSE). The MIT License does not cover the 3D model, which is under CC BY 4.0 (see [Credits](#credits)), or Graviteam Tactics: Mius-Front game files, which belong to Graviteam. Community mod, not affiliated with Graviteam.
+The source code, build/conversion tools, and installer in this repository are open source under the [MIT License](LICENSE). The MIT License does not cover the 3D model, which is under CC BY 4.0 (see [Credits](#credits)), or any Graviteam game content.
+
+The release contains modified versions of Graviteam's own Stepanovka campaign files, data tables and English text, plus an unchanged campaign picture. That content belongs to Graviteam, and this mod grants no rights to reuse it. See [CREDITS.txt](CREDITS.txt) for the full list.
+
+Community mod, not affiliated with or endorsed by Graviteam.
