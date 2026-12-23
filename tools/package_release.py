@@ -28,6 +28,10 @@ def package_release(version_tag: str, addon_dir: str = 'data/addons/tiger2') -> 
         if not os.path.isfile(fp) or os.path.getsize(fp) == 0:
             raise RuntimeError(f"Missing or empty required addon file: {fp}")
 
+    credits_path = 'tiger2_mod/CREDITS.txt'  # CC BY 4.0 model attribution: must ship in every release
+    if not os.path.isfile(credits_path) or os.path.getsize(credits_path) == 0:
+        raise RuntimeError(f"Missing or empty required credits file: {credits_path}")
+
     zip_path = os.path.join('tiger2_mod', f'gtmf-tiger2-{version_tag}.zip')
     if os.path.exists(zip_path):
         os.remove(zip_path)
@@ -48,6 +52,8 @@ def package_release(version_tag: str, addon_dir: str = 'data/addons/tiger2') -> 
                 rel = os.path.relpath(full, addon_dir).replace('\\', '/')
                 arc = f'data/addons/tiger2/{rel}'
                 zf.write(full, arc)
+        # Inside the addon folder: Mod Manager would treat a top-level CREDITS.txt as a loose game file
+        zf.write(credits_path, 'data/addons/tiger2/CREDITS.txt')
         zf.write('tiger2_mod/install_tiger2.bat', 'install_tiger2.bat')
         zf.write('tiger2_mod/installer/install_tiger2.exe', 'install_tiger2.exe')
         zf.write('tiger2_mod/uninstall_tiger2.bat', 'uninstall_tiger2.bat')

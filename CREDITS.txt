@@ -1,0 +1,21 @@
+GTMF Tiger II (Pz.Kpfw. VI Ausf. B) Mod - Credits
+=================================================
+
+3D MODEL
+Based on "Tank Tiger 2" by panzer (maximus0075550)
+  Model:   https://sketchfab.com/3d-models/tank-tiger-2-f23650309a294143a7811737ca314219
+  Author:  https://sketchfab.com/maximus0075550
+  License: Creative Commons Attribution 4.0 (CC BY 4.0)
+           https://creativecommons.org/licenses/by/4.0/
+
+Changes made: converted to the game's GRAVITECH3 format, with reworked
+geometry, rigging and textures. The author has not endorsed this mod.
+Keep this credit if you share or build on the model.
+
+CODE AND TOOLS
+Source code, conversion tools and installer by propst-design, MIT License:
+  https://github.com/propst-design/gtmf-tiger2
+The MIT License does not cover the 3D model or game files.
+
+Graviteam Tactics: Mius-Front game files belong to Graviteam.
+Community mod, not affiliated with Graviteam.
